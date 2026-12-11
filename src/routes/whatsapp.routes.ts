@@ -17,38 +17,47 @@ import { normalizePhone } from '../utils/phone';
 import { acquireLock, releaseLock } from '../utils/lock';
 import { enterMessage } from '../utils/requestContext';
 import { payBillFromUser } from '../services/payments';
-
+// NEW (merchant route)
+import { MerchantService } from '../services/merchant.service';
+import { sendWhatsAppImage } from '../services/whatsappMedia';
 
 const router = Router();
-
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 const APP_SECRET = process.env.WHATSAPP_APP_SECRET;
 
+// NEW (merchant route): create a payment request and send the QR image to the merchant
+async function sendPaymentRequest(merchant: any, phone: string, amountNaira: number) {
+  const created = await MerchantService.createPaymentRequest(merchant, amountNaira);
+  if (!created.ok) {
+    await WhatsAppService.sendMessage(phone, created.message);
+    return;
+  }
+  const png = await MerchantService.buildQrPng(created.link);
+  await sendWhatsAppImage(phone, png, created.caption);
+}
 
 // =========================================================================
 // 1. SIGNATURE VERIFICATION MIDDLEWARE (With Enhanced Logging)
 // =========================================================================
 const verifyMetaSignature = (req: Request, res: Response, buf: Buffer, encoding: string) => {
   console.log('\n[WEBHOOK] 📥 Incoming POST request from Meta...');
-  
+
   const signature = req.headers['x-hub-signature-256'] as string;
   if (!signature) {
     console.error('[WEBHOOK_REJECTED] ❌ No x-hub-signature-256 header provided by Meta');
     throw new Error('No signature provided');
   }
-  
+
   if (!APP_SECRET) {
     console.error('[WEBHOOK_REJECTED] ❌ Server misconfiguration: Missing WHATSAPP_APP_SECRET in Railway variables');
     throw new Error('Server misconfiguration: Missing APP_SECRET');
   }
 
-
   const expectedSignature = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(buf).digest('hex')}`;
-  
+
   const sigBuf = Buffer.from(signature);
   const expectedSigBuf = Buffer.from(expectedSignature);
-
 
   if (sigBuf.length !== expectedSigBuf.length || !crypto.timingSafeEqual(sigBuf, expectedSigBuf)) {
     console.error(`[WEBHOOK_REJECTED] ❌ Signature mismatch!`);
@@ -56,10 +65,9 @@ const verifyMetaSignature = (req: Request, res: Response, buf: Buffer, encoding:
     console.error(`   Received: ${signature}`);
     throw new Error('Invalid signature');
   }
-  
+
   console.log('[WEBHOOK] ✅ Meta Signature securely verified!');
 };
-
 
 // =========================================================================
 // 2. META VERIFICATION ENDPOINT (GET)
@@ -70,7 +78,6 @@ router.get('/webhook', (req: Request, res: Response) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-
   if (mode === 'subscribe' && token === verifyToken) {
     console.log('[WEBHOOK] ✅ Meta GET verification successful.');
     res.status(200).send(challenge);
@@ -79,7 +86,6 @@ router.get('/webhook', (req: Request, res: Response) => {
     res.sendStatus(403);
   }
 });
-
 
 // =========================================================================
 // 3. META EVENT RECEIVER (POST)
@@ -90,38 +96,34 @@ router.post(
   async (req: Request, res: Response) => {
     // Immediately acknowledge receipt to Meta
     res.sendStatus(200);
-    
+
     try {
       const bodyText = req.body.toString();
       console.log(`[WEBHOOK_BODY] Payload received:`, bodyText.substring(0, 300) + '...');
-      
+
       const body = JSON.parse(bodyText);
       if (body.object !== 'whatsapp_business_account') {
         console.log(`[WEBHOOK] Ignored non-whatsapp object: ${body.object}`);
         return;
       }
 
-
       for (const entry of body.entry || []) {
         for (const change of entry.changes || []) {
           const value = change.value;
-          
+
           // Log status updates (read/delivered receipts) so we know Meta is talking to us
           if (value?.statuses) {
             console.log(`[WEBHOOK] 📩 Status Update: Message ${value.statuses[0].status} for ${value.statuses[0].recipient_id}`);
             continue;
           }
 
-
           if (!value?.messages || value.messages.length === 0) continue;
-
 
           const message = value.messages[0];
           const rawSenderPhone = message.from;
           const senderPhone = normalizePhone(rawSenderPhone);
           const messageId = message.id;
           enterMessage(messageId);
-
 
           // Anti-Replay Guard
           if (messageId) {
@@ -131,7 +133,6 @@ router.post(
               continue;
             }
           }
-
 
           // ---------------------------------------------------------------
           // Interactive Button & List Menu Click Handler
@@ -148,7 +149,10 @@ router.post(
             if (buttonId === 'menu_data') command = 'Buy data';
             if (buttonId === 'menu_electricity') command = 'Pay electricity';
             if (buttonId === 'menu_tv') command = 'Pay tv';
-
+            // NEW (merchant route)
+            if (buttonId === 'role_user') command = 'role:user';
+            if (buttonId === 'role_merchant') command = 'role:merchant';
+            if (buttonId === 'menu_charge') command = 'charge';
 
             if (command) {
               message.type = 'text';
@@ -158,14 +162,12 @@ router.post(
             }
           }
 
-
           // ---------------------------------------------------------------
           // Text Message & State Machine Handler
           // ---------------------------------------------------------------
           if (message.type === 'text') {
             const textBody = message.text.body.trim();
             const userState = (await getUserState(senderPhone)) || {};
-
 
             // Security Logging (Redact PINs)
             if (userState.step === 'AWAITING_PIN' || userState.step === 'AWAITING_NEW_PIN' || userState.step === 'AWAITING_EXPORT_PIN') {
@@ -174,14 +176,36 @@ router.post(
               console.log(`[Received Text] ${senderPhone}: "${textBody}"`);
             }
 
-
             // User Lookup / Auto-Provisioning
             let user = await UserModel.findOne({
               phone: { $in: [senderPhone, rawSenderPhone, senderPhone.replace('+', '')] }
             });
 
-
+            // ---------------------------------------------------------------
+            // NEW: Signup. Unknown number must pick User or Merchant BEFORE the wallet is created.
+            // Any first message (Hi / Hello / Start / anything) triggers the picker.
+            // ---------------------------------------------------------------
             if (!user) {
+              const lower = textBody.toLowerCase();
+              const awaitingRole = (userState as any).step === 'AWAITING_ROLE';
+              const picked: 'user' | 'merchant' | null =
+                lower === 'role:merchant' || (awaitingRole && lower === 'merchant') ? 'merchant'
+                : lower === 'role:user' || (awaitingRole && lower === 'user') ? 'user'
+                : null;
+
+              if (!picked) {
+                await saveUserState(senderPhone, { step: 'AWAITING_ROLE' } as any);
+                await WhatsAppService.sendInteractiveButtons(
+                  senderPhone,
+                  '👋 *Welcome to Kasapp!*\n\nHow would you like to sign up?',
+                  [
+                    { id: 'role_user', title: '👤 User' },
+                    { id: 'role_merchant', title: '🏪 Merchant' }
+                  ]
+                );
+                continue;
+              }
+
               await WhatsAppService.sendMessage(senderPhone, '🔄 Generating your secure Kaspa wallet on-chain... Please wait.');
               try {
                 const newWallet = await KaspaService.createEncryptedWallet();
@@ -189,13 +213,18 @@ router.post(
                   phone: senderPhone,
                   walletAddress: newWallet.address,
                   mnemonic: newWallet.encryptedSeed,
-                  pin: null
+                  pin: null,
+                  role: picked
                 });
                 await user.save();
                 await saveUserState(senderPhone, { step: 'AWAITING_NEW_PIN' });
+                const roleLine =
+                  picked === 'merchant'
+                    ? '\n\n🏪 *Merchant account:* once your PIN is set, send *charge 5000* to request ₦5,000 from a buyer.'
+                    : '';
                 await WhatsAppService.sendMessage(
                   senderPhone,
-                  `🎉 *Welcome to Kasapp!*\n\nI just generated a brand new, secure Kaspa wallet connected directly to this phone number.\n\n📍 *Your Address:* \`${newWallet.address}\`\n\nTo lock and secure your funds, please reply with a *new 4 to 6 digit PIN*:`
+                  `🎉 *Welcome to Kasapp!*\n\nI just generated a brand new, secure Kaspa wallet connected directly to this phone number.\n\n📍 *Your Address:* \`${newWallet.address}\`${roleLine}\n\nTo lock and secure your funds, please reply with a *new 4 to 6 digit PIN*:`
                 );
                 continue;
               } catch (error) {
@@ -204,7 +233,6 @@ router.post(
                 continue;
               }
             }
-
 
             // Global Escape Hatch
             if (['cancel', 'exit', 'stop', 'quit'].includes(textBody.toLowerCase())) {
@@ -215,11 +243,76 @@ router.post(
               }
             }
 
+            // ===============================================================
+            // NEW: MERCHANT ROUTE INTERCEPTORS
+            // (Before the state machine on purpose: a buyer who scans a QR while
+            // stuck in some other step still works.)
+            // ===============================================================
+
+            // Buyer scanned a merchant QR: "PAY K7X9Q2MD"
+            const payMatch = textBody.match(/^pay\s+([A-Za-z0-9]{8})$/i);
+            if (payMatch) {
+              const preview = await MerchantService.previewPayment(user, payMatch[1]);
+              if (!preview.ok) {
+                await WhatsAppService.sendMessage(senderPhone, preview.message);
+                continue;
+              }
+              await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'PAY_MERCHANT', requestId: preview.requestId } as any);
+              await WhatsAppService.sendMessage(senderPhone, preview.message);
+              continue;
+            }
+
+            // Upgrade an existing account to merchant
+            if (textBody.toLowerCase() === '/merchant') {
+              await UserModel.updateOne({ _id: user._id }, { $set: { role: 'merchant' } });
+              await WhatsAppService.sendMessage(senderPhone, '🏪 Merchant mode is on. Send *charge 5000* to request ₦5,000 from a buyer.');
+              continue;
+            }
+
+            // Merchant: "charge 5000" or just "charge"
+            const chargeMatch = textBody.match(/^\/?charge\s+([\d,]+(?:\.\d{1,2})?)$/i);
+            if (chargeMatch || ['charge', '/charge'].includes(textBody.toLowerCase())) {
+              if (user.role !== 'merchant') {
+                await WhatsAppService.sendMessage(
+                  senderPhone,
+                  'Payment requests are a merchant feature. Send */merchant* to switch this account to a merchant account.'
+                );
+                continue;
+              }
+              if (!chargeMatch) {
+                await saveUserState(senderPhone, { step: 'AWAITING_CHARGE_AMOUNT' } as any);
+                await WhatsAppService.sendMessage(senderPhone, '🏪 Enter the amount in ₦ (e.g. *5000*), or type *cancel*:');
+                continue;
+              }
+              try {
+                await sendPaymentRequest(user, senderPhone, Number(chargeMatch[1].replace(/,/g, '')));
+              } catch (err) {
+                console.error('[CHARGE_ERROR]', err);
+                await WhatsAppService.sendMessage(senderPhone, '❌ Could not create the QR code. Please try again.');
+              }
+              continue;
+            }
 
             // ===============================================================
             // ACTIVE STATE MACHINE ROUTING
             // ===============================================================
 
+            // NEW: Merchant typed the amount after tapping "Request Payment"
+            if ((userState as any).step === 'AWAITING_CHARGE_AMOUNT') {
+              const amt = Number(textBody.replace(/[₦,\s]/g, ''));
+              if (!isFinite(amt) || amt <= 0) {
+                await WhatsAppService.sendMessage(senderPhone, '⚠️ Enter a valid amount in ₦, e.g. *5000* (or type *cancel*).');
+                continue;
+              }
+              await clearUserState(senderPhone);
+              try {
+                await sendPaymentRequest(user, senderPhone, amt);
+              } catch (err) {
+                console.error('[CHARGE_ERROR]', err);
+                await WhatsAppService.sendMessage(senderPhone, '❌ Could not create the QR code. Please try again.');
+              }
+              continue;
+            }
 
             // STEP 1: Awaiting Recipient for Send
             if (userState.step === 'AWAITING_RECIPIENT') {
@@ -245,7 +338,6 @@ router.post(
               continue;
             }
 
-
             // STEP 2: Awaiting Data Plan Selection
             if (userState.step === 'AWAITING_DATA_PLAN') {
               const selectedIndex = parseInt(textBody) - 1;
@@ -269,7 +361,6 @@ router.post(
               continue;
             }
 
-
             // STEP 3: Awaiting New PIN Setup
             if (userState.step === 'AWAITING_NEW_PIN') {
               const resultMessage = await ChatbotService.processIncomingMessage(senderPhone, `/setpin ${textBody}`);
@@ -278,7 +369,6 @@ router.post(
               continue;
             }
 
-
             // STEP 4: Awaiting PIN for Seed Export
             if (userState.step === 'AWAITING_EXPORT_PIN') {
               const resultMessage = await ChatbotService.processIncomingMessage(senderPhone, textBody);
@@ -286,7 +376,6 @@ router.post(
               await WhatsAppService.sendMessage(senderPhone, resultMessage);
               continue;
             }
-
 
             // STEP 5: Awaiting PIN for On-Chain Transfers & Utilities
             if (userState.step === 'AWAITING_PIN') {
@@ -299,14 +388,12 @@ router.post(
                 continue;
               }
 
-
               const isMatch = await bcrypt.compare(textBody, user.pin);
               if (!isMatch) {
                 await clearUserState(senderPhone);
                 await WhatsAppService.sendMessage(senderPhone, '❌ *Incorrect Security PIN.*\n\nTransaction has been cancelled.');
                 continue;
               }
-
 
               const lockKey = `kasapp:tx_lock:${senderPhone}`;
               const lockToken = await acquireLock(redisClient as any, lockKey, 180_000);
@@ -315,16 +402,21 @@ router.post(
                 continue;
               }
 
-
               try {
-                await WhatsAppService.sendMessage(senderPhone, '🔄 Processing your transaction...');
+                // NEW: Merchant QR payment. Placed BEFORE the "Processing..." message to save a round trip.
+                if ((userState as any).intent === 'PAY_MERCHANT') {
+                  const result = await MerchantService.settlePayment(user, (userState as any).requestId as string);
+                  await clearUserState(senderPhone);
+                  await WhatsAppService.sendMessage(senderPhone, result);
+                  continue;
+                }
 
+                await WhatsAppService.sendMessage(senderPhone, '🔄 Processing your transaction...');
 
                 // Send KAS Execution
                 if (userState.intent === 'SEND_KAS') {
                   const targetRecipient = userState.recipient;
                   const targetAmount = userState.amount;
-
 
                   if (!targetRecipient || !targetAmount) {
                     await clearUserState(senderPhone);
@@ -332,21 +424,17 @@ router.post(
                     continue;
                   }
 
-
                   const rawResponse = await ChatbotService.processIncomingMessage(
                     senderPhone,
                     `/send ${targetRecipient} ${targetAmount}`
                   );
 
-
                   if (rawResponse.includes('TXID:') || rawResponse.includes('Successful') || /([a-f0-9]{64})/i.test(rawResponse)) {
                     const txMatch = rawResponse.match(/(?:TXID:\*?\s*|txid:\s*)([a-f0-9]{64})/i) || rawResponse.match(/([a-f0-9]{64})/i);
                     const txId = txMatch ? txMatch[1] : null;
 
-
                     const balMatch = rawResponse.match(/(?:balance is \*?|balance:\s*)([0-9.]+)\s*KAS/i);
                     const newBalance = balMatch ? balMatch[1] : null;
-
 
                     const beautifulReceipt = ReceiptService.formatSendKasReceipt({
                       amount: targetAmount,
@@ -355,13 +443,11 @@ router.post(
                       newBalance: newBalance
                     });
 
-
                     await clearUserState(senderPhone);
                     await WhatsAppService.sendInteractiveButtons(senderPhone, beautifulReceipt, [
                       { id: 'menu_wallet', title: '🔐 Check Balance' },
                       { id: 'menu_send', title: '💸 Send Again' }
                     ]);
-
 
                     // Receiver Notification
                     try {
@@ -386,39 +472,32 @@ router.post(
                   }
                 }
 
-
                 // Utilities Execution (Airtime, Data, TV, Electricity)
                 if (userState.intent && ['BUY_AIRTIME', 'BUY_DATA', 'PAY_ELECTRICITY', 'BUY_TV'].includes(userState.intent as string)) {
                   const amountNgn = Number(userState.amount);
                   const provider = userState.provider || 'MTN';
 
-
                   let formattedPhone = userState.targetPhone || senderPhone;
                   if (formattedPhone.startsWith('234')) formattedPhone = '0' + formattedPhone.substring(3);
                   else if (formattedPhone.startsWith('+234')) formattedPhone = '0' + formattedPhone.substring(4);
 
-
                   let target: string = formattedPhone;
                   if (userState.intent === 'PAY_ELECTRICITY') target = userState.meterNumber || ``;
                   if (userState.intent === 'BUY_TV') target = userState.smartcardNumber || ``;
-
 
                   await WhatsAppService.sendMessage(senderPhone, '🔄 Fetching real-time Kaspa exchange rates...');
                   const liveKasExchangeRate = await PriceService.getKaspaToNairaRate();
                   const spreadRate = liveKasExchangeRate * 0.98;
                   const kasCost = +(amountNgn / spreadRate).toFixed(4);
 
-
                   await WhatsAppService.sendMessage(
                     senderPhone,
                     `📉 Live Rate: 1 KAS = ₦${spreadRate.toFixed(2)}\n🔄 Deducting *${kasCost} KAS* (₦${amountNgn}) for ${provider}...`
                   );
 
-
                   const billKind = userState.intent === 'BUY_AIRTIME' ? 'airtime'
                     : userState.intent === 'BUY_DATA' ? 'data'
                     : userState.intent === 'PAY_ELECTRICITY' ? 'electricity' : 'cable';
-
 
                   const outcome = await payBillFromUser(user, kasCost, {
                     provider: 'VTPASS',
@@ -430,9 +509,7 @@ router.post(
                     customerPhone: userState.intent === 'PAY_ELECTRICITY' ? senderPhone : formattedPhone,
                   });
 
-
                   await clearUserState(senderPhone);
-
 
                   if (outcome.status === 'REJECTED') {
                     await WhatsAppService.sendMessage(
@@ -469,7 +546,6 @@ router.post(
               }
             }
 
-
             // ===============================================================
             // DIRECT SLASH-COMMAND PASSTHROUGH (Bypasses AI completely)
             // ===============================================================
@@ -478,7 +554,6 @@ router.post(
               await WhatsAppService.sendMessage(senderPhone, directResponse);
               continue;
             }
-
 
             // ===============================================================
             // AI INTENT PARSER (Only for conversational plain text)
@@ -494,10 +569,8 @@ router.post(
               continue;
             }
 
-
             const parsed = await parseWhatsAppMessage(textBody);
             console.log(`[AI Intent Result]`, parsed);
-
 
             if (parsed.intent === 'GET_ADDRESS') {
               if (user?.walletAddress) {
@@ -511,13 +584,11 @@ router.post(
               continue;
             }
 
-
             if (parsed.intent === 'GET_SECRET_PHRASE') {
               const resultMessage = await ChatbotService.processIncomingMessage(senderPhone, '/export');
               await WhatsAppService.sendMessage(senderPhone, resultMessage);
               continue;
             }
-
 
             if (parsed.intent === 'SET_PIN') {
               if (parsed.pin) {
@@ -529,7 +600,6 @@ router.post(
               await WhatsAppService.sendMessage(senderPhone, `🔐 Let's secure your wallet. Please reply with a new 4 to 6 digit PIN:`);
               continue;
             }
-
 
             if (parsed.intent === 'REDEEM_VOUCHER') {
               const code = parsed.voucherCode || textBody.replace(/redeem/i, '').trim();
@@ -548,14 +618,12 @@ router.post(
               continue;
             }
 
-
             if (parsed.intent === 'SEND_KAS') {
               const amount = parsed.amount;
               if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
                 await WhatsAppService.sendMessage(senderPhone, '⚠️ Please specify a valid amount of KAS to send.\nExample: *Send 50 KAS to 08012345678*');
                 continue;
               }
-
 
               let userBalance: number;
               try {
@@ -570,7 +638,6 @@ router.post(
                 continue;
               }
 
-
               if (!parsed.recipient || parsed.recipient === '+' || parsed.recipient.trim() === '') {
                 await saveUserState(senderPhone, { step: 'AWAITING_RECIPIENT', intent: 'SEND_KAS', amount: amount });
                 await WhatsAppService.sendMessage(
@@ -580,12 +647,10 @@ router.post(
                 continue;
               }
 
-
               let finalRecipient = parsed.recipient;
               if (finalRecipient.toLowerCase().includes('.kas')) {
                 const match = finalRecipient.match(/([a-zA-Z0-9_-]+)\.kas/i);
                 const domainString = match ? match[0] : finalRecipient;
-
 
                 await WhatsAppService.sendMessage(senderPhone, `🔍 Resolving KNS domain *${domainString}*...`);
                 const resolved = await KnsService.resolveDomain(finalRecipient);
@@ -602,7 +667,6 @@ router.post(
               continue;
             }
 
-
             if (parsed.intent === 'BUY_AIRTIME') {
               const amount = parsed.amount;
               const provider = (parsed.provider || 'MTN').toUpperCase();
@@ -616,7 +680,6 @@ router.post(
               await WhatsAppService.sendMessage(senderPhone, `Purchase *₦${amount} ${provider}* airtime for ${displayTarget}.\n\nPlease reply with your *Transaction PIN* to confirm:`);
               continue;
             }
-
 
             if (parsed.intent === 'BUY_DATA') {
               const provider = (parsed.provider || 'MTN').toUpperCase();
@@ -643,7 +706,6 @@ router.post(
               continue;
             }
 
-
             if (parsed.intent === 'PAY_ELECTRICITY') {
               const amount = parsed.amount;
               const provider = (parsed.provider || 'UNKNOWN').toUpperCase();
@@ -655,7 +717,6 @@ router.post(
               await WhatsAppService.sendMessage(senderPhone, `Pay *₦${amount}* for ${provider} meter \`${parsed.meterNumber}\`.\n\nPlease reply with your *Transaction PIN* to confirm:`);
               continue;
             }
-
 
             if (parsed.intent === 'BUY_TV') {
               const amount = parsed.amount;
@@ -669,14 +730,12 @@ router.post(
               continue;
             }
 
-
             if (parsed.intent === 'BALANCE') {
               await WhatsAppService.sendMessage(senderPhone, '🔄 Checking your wallet balance on-chain...');
               const resultMessage = await ChatbotService.processIncomingMessage(senderPhone, '/balance');
               await WhatsAppService.sendMessage(senderPhone, resultMessage);
               continue;
             }
-
 
             // Fallback Menu
             const reply = parsed.conversationalReply || "I'm here to help! What would you like to do today?";
@@ -704,7 +763,16 @@ router.post(
                 {
                   title: 'Security',
                   rows: [{ id: 'menu_phrase', title: '🔑 Secret Phrase', description: 'View your recovery seed' }]
-                }
+                },
+                // NEW: merchants get a "Request Payment" row
+                ...(user.role === 'merchant'
+                  ? [
+                      {
+                        title: 'Merchant',
+                        rows: [{ id: 'menu_charge', title: '🏪 Request Payment', description: 'Show a QR for the buyer' }]
+                      }
+                    ]
+                  : [])
               ];
               await WhatsAppService.sendInteractiveList(senderPhone, reply, 'Open Menu ☰', menuSections);
             }
@@ -717,7 +785,4 @@ router.post(
   }
 );
 
-
 export default router;
-
-
