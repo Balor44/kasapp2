@@ -16,11 +16,17 @@ export const redisClient = new Redis(REDIS_URL, {
     ? { tls: { servername: redisUrl.hostname } }
     : {}),
   family: 0,
+  // Managed Redis (Upstash) does not answer ioredis's INFO ready check the
+  // way a self-hosted server does; with it on, the client connects but never
+  // becomes ready and commands queue forever (ping times out, no errors).
+  enableReadyCheck: false,
 });
 
 
 redisClient.on('error', (err) => {
-  console.error('Redis connection error:', err);
+  // Log message only: the full error object carries command args, which on
+  // AUTH failure include the Redis password.
+  console.error('Redis connection error:', err.message);
 });
 
 
