@@ -496,7 +496,12 @@ export const KaspaService = {
 function derivePrivateKey(mnemonic: string): any {
   const seed = bip39.mnemonicToSeedSync(mnemonic).toString("hex");
   const xprv: any = new kaspa.XPrv(seed).derivePath(DERIVATION_PATH);
-  return xprv.privateKey || (typeof xprv.toPrivateKey === 'function' ? xprv.toPrivateKey() : xprv);
+  // Vendored kaspa-wasm 2.0.1: XPrv.privateKey is a hex *string*, not a
+  // PrivateKey object — calling .toKeypair() on it throws. toPrivateKey()
+  // returns the real PrivateKey. Fall back to constructing one from the hex.
+  if (typeof xprv.toPrivateKey === "function") return xprv.toPrivateKey();
+  if (typeof xprv.privateKey === "string") return new kaspa.PrivateKey(xprv.privateKey);
+  return xprv.privateKey;
 }
 
 

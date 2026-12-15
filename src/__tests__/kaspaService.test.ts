@@ -56,16 +56,17 @@ function makeKaspa(scenario: Scenario) {
     derivePath() {
       return this;
     }
+    // Mirrors vendored kaspa-wasm 2.0.1: privateKey is a hex string,
+    // toPrivateKey() returns the PrivateKey object with toKeypair().
     get privateKey() {
+      return 'ab'.repeat(32);
+    }
+    toPrivateKey() {
       return {
         toKeypair: () => ({
           toAddress: (network: string) => ({ toString: () => (network === 'mainnet' ? 'kaspa:qqsender' : 'kaspatest:qqsender') }),
         }),
       };
-    }
-    // Fallback for mock compatibility
-    toPrivateKey() {
-      return this.privateKey;
     }
   }
   class Generator {
