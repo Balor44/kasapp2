@@ -17,5 +17,8 @@ router.get('/payment/verify', PaymentController.verifyVoucherQuery);
 // Webhook endpoint registered on Paystack Dashboard
 router.post('/webhooks/paystack', PaymentController.handlePaystackWebhook);
 
+// Lenco webhook (501 until account approval + written signature scheme)
+router.post('/webhooks/lenco', PaymentController.handleLencoWebhook);
+
 
 export default router;
