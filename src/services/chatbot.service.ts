@@ -22,6 +22,7 @@ import { isWeakPin, isMoneyCommand } from '../utils/security';
 import { AdminService } from './admin.service';
 import { acquireLock, releaseLock } from '../utils/lock';
 import { redisClient } from './userState.service';
+import { createLinkCode } from './telegramLink.service';
 
 
 // Settles a utility purchase in real KAS as a chain of logged operations (see services/payments.ts):
@@ -313,6 +314,16 @@ export const ChatbotService = {
     // ==========================================
     // 🛡️ RE-WIRED: ON-CHAIN BALANCE CHECK
     // ==========================================
+    // One-time code to link Telegram to this same wallet (see docs/TELEGRAM.md).
+    if (msg === '/linktelegram') {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const code = await createLinkCode(senderPhone);
+      const botUsername = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+      const botLine = botUsername ? `\n\nOpen the bot: https://t.me/${botUsername}` : '';
+      return `🔗 *Link Telegram*\n\nYour one-time code: *${code}*\n\nOn Telegram, open the Kasapp bot and send:\n\`/link ${code}\`${botLine}\n\nThe code expires in 10 minutes and works once. Same wallet, same balance.`;
+    }
+
+
     if (msg === '/balance') {
       if (!user || !user.walletAddress) return "Looks like you don't have a wallet yet — just say Hi and I'll set one up for you.";
       

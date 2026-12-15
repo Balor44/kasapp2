@@ -35,6 +35,7 @@ import messageRoutes from './routes/message.routes';
 import adminRoutes from './routes/admin.routes';
 import billpayRoutes from './routes/billpay.routes';
 import whatsappRoutes from './routes/whatsapp.routes';
+import telegramRoutes from './routes/telegram.routes';
 import paymentRoutes from './routes/payment.routes';
 import merchantRoutes from './routes/merchant.routes';
 import { redeemMerchantVoucher } from './controllers/merchant.controller';
@@ -78,6 +79,9 @@ app.use(
 // ==========================================================================
 app.use('/api', waitlistRoutes);
 app.use('/api', paymentRoutes);
+// Telegram webhook: authenticated by Telegram's secret-token header inside the route,
+// and fails closed (503) until TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET are set.
+app.use('/api/telegram', telegramRoutes);
 
 
 // ==========================================================================

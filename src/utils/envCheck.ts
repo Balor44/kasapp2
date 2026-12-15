@@ -123,6 +123,22 @@ export function validateEnvironment(env: Env): EnvReport {
   if (!value(env, 'WHATSAPP_APP_SECRET')) {
     warnings.push('WHATSAPP_APP_SECRET is not set. WhatsApp webhook signature checks will reject every message.');
   }
+  // Telegram adapter is optional, but half-configured is a mistake: the webhook
+  // fails closed unless both the bot token and the webhook secret are present.
+  const telegramToken = value(env, 'TELEGRAM_BOT_TOKEN');
+  const telegramSecret = value(env, 'TELEGRAM_WEBHOOK_SECRET');
+  if (telegramToken && looksLikePlaceholder(telegramToken)) {
+    errors.push('TELEGRAM_BOT_TOKEN still contains a placeholder value from .env.example.');
+  }
+  if (telegramSecret && looksLikePlaceholder(telegramSecret)) {
+    errors.push('TELEGRAM_WEBHOOK_SECRET still contains a placeholder value from .env.example.');
+  }
+  if (Boolean(telegramToken) !== Boolean(telegramSecret)) {
+    errors.push('TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET must be set together, or both left unset to keep the Telegram adapter off.');
+  }
+  if (telegramSecret && telegramSecret.length < 16) {
+    warnings.push('TELEGRAM_WEBHOOK_SECRET is shorter than 16 characters.');
+  }
   if (!value(env, 'PAYSTACK_SECRET_KEY')) {
     warnings.push('PAYSTACK_SECRET_KEY is not set. Paystack payments and webhooks will not work.');
   }

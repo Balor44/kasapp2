@@ -59,6 +59,7 @@ More documentation:
 
 *   `docs/DEPLOYMENT.md`: configuration, Render and Docker deployment, testnet checklist, mainnet go live and rollback.
 *   `docs/MERCHANT_API.md`: the merchant voucher redemption endpoint.
+*   `docs/TELEGRAM.md`: the optional Telegram adapter (same app and database as WhatsApp; off until `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET` are set).
 
 
 ## Testing safely before mainnet
