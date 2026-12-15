@@ -71,7 +71,7 @@ describe('Paystack webhook', () => {
     }
 
     restore = installMocks([
-      pkg('mongoose', { Schema: FakeSchema, model: () => FakeModel }),
+      pkg('mongoose', { Schema: FakeSchema, model: (name: string) => name === 'RechargeCard' ? FakeModel : class { static async findOne() { return null; } static async create(doc: any) { return doc; } } }),
       pkg('axios', { __esModule: true, default: {} }),
       local('/utils/price', { nairaToKAS: async (naira: number) => naira / 50 }),
     ]);
