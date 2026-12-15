@@ -132,9 +132,9 @@ export function naturalToCommand(rawText: string): string | null {
       (n, acc, a) => `/water ${n.toUpperCase()} ${acc} ${a}`],
     [/^(?:create\s+)?voucher\s+(\d+(?:\.\d+)?)$/i,
       (a) => `/voucher ${a}`],
-    [/^(?:send|transfer)\s+([a-zA-Z0-9:+]+)\s+(\d+(?:\.\d+)?)$/i,
+    [/^(?:send|transfer)\s+([a-zA-Z0-9:+.-]+)\s+(\d+(?:\.\d+)?)$/i,
       (r, a) => `/send ${r} ${a}`],
-    [/^(?:send|transfer)\s+(\d+(?:\.\d+)?)\s*(?:kas)?\s*(?:to)?\s*([a-zA-Z0-9:+]+)$/i,
+    [/^(?:send|transfer)\s+(\d+(?:\.\d+)?)\s*(?:kas)?\s*(?:to)?\s*([a-zA-Z0-9:+.-]+)$/i,
       (a, r) => `/send ${r} ${a}`],
   ];
   for (const [regex, build] of patterns) {
