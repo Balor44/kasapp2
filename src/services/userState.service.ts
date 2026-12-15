@@ -7,7 +7,16 @@ dotenv.config();
 
 // Connect to Redis (Cloud URL in production, local for testing)
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
-export const redisClient = new Redis(REDIS_URL);
+// Managed Redis (e.g. Upstash) requires TLS. Passing the rediss:// URL alone
+// is not always enough for ioredis — without explicit TLS options (including
+// SNI servername) the endpoint resets the handshake (read ECONNRESET).
+const redisUrl = new URL(REDIS_URL);
+export const redisClient = new Redis(REDIS_URL, {
+  ...(redisUrl.protocol === 'rediss:'
+    ? { tls: { servername: redisUrl.hostname } }
+    : {}),
+  family: 0,
+});
 
 
 redisClient.on('error', (err) => {
