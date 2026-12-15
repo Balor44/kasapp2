@@ -86,6 +86,8 @@ export function callbackToCommand(data: string | undefined): string | null {
     case 'menu:wallet': return '/help wallet';
     case 'menu:switch': return '/switchrole';
     case 'menu:settings': return '/settings';
+    case 'menu:history': return '/history';
+    case 'menu:receive': return '/receive';
     default: return null;
   }
 }
@@ -95,7 +97,7 @@ export function callbackToCommand(data: string | undefined): string | null {
  * transaction PIN first (the pending command is held in the shared user state).
  * Redeeming a voucher only credits the user, so it is not gated, matching WhatsApp.
  */
-const FINANCIAL_COMMANDS = ['/send', '/voucher', '/airtime', '/data', '/electricity', '/cable', '/water'];
+const FINANCIAL_COMMANDS = ['/send', '/voucher', '/airtime', '/data', '/electricity', '/cable', '/water', '/again'];
 export function isFinancialCommand(command: string): boolean {
   const head = command.trim().split(/\s+/)[0]?.toLowerCase();
   return FINANCIAL_COMMANDS.includes(head);

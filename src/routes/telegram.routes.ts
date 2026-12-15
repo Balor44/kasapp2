@@ -8,6 +8,7 @@ import { consumeLinkCode } from '../services/telegramLink.service';
 import {
   answerTelegramCallback,
   sendTelegramMessage,
+  sendTelegramPhoto,
   telegramConfigured,
   TELEGRAM_MENU_MARKUP,
   TELEGRAM_REMOVE_KEYBOARD_MARKUP,
@@ -332,6 +333,19 @@ async function handleUpdate(incoming: TelegramIncoming): Promise<void> {
     return;
   }
 
+  if (state.step === 'AWAITING_SUPPORT') {
+    const reply = await ChatbotService.processIncomingMessage(user.phone, text);
+    await sendTelegramMessage(incoming.chatId, reply);
+    return;
+  }
+  if (command === '/receive' && user.walletAddress) {
+    try {
+      const QRCode = (await import('qrcode')).default;
+      const png = await QRCode.toBuffer(user.walletAddress, { type: 'png', width: 600, margin: 2 });
+      await sendTelegramPhoto(incoming.chatId, png, `Receive KAS\n${user.walletAddress}`);
+    } catch { await runCoreCommand(incoming, user, command); }
+    return;
+  }
   if (command) {
     await runCoreCommand(incoming, user, command);
     return;

@@ -51,6 +51,16 @@ export async function sendTelegramMessage(
   }
 }
 
+export async function sendTelegramPhoto(chatId: number, png: Buffer, caption: string): Promise<void> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error('TELEGRAM_BOT_TOKEN is not set');
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('caption', caption.slice(0, 1024));
+  form.append('photo', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'kasapp-receive.png');
+  const r = await fetch(`${API_BASE}/bot${token}/sendPhoto`, { method: 'POST', body: form, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`Telegram sendPhoto failed (${r.status})`);
+}
 export async function answerTelegramCallback(callbackQueryId: string): Promise<void> {
   await callBotApi('answerCallbackQuery', { callback_query_id: callbackQueryId });
 }
@@ -65,6 +75,10 @@ export const TELEGRAM_MENU_MARKUP = {
     [
       { text: '📱 Bills', callback_data: 'menu:bills' },
       { text: '🎟️ Vouchers', callback_data: 'menu:redeem' },
+    ],
+    [
+      { text: '🧾 History', callback_data: 'menu:history' },
+      { text: '📥 Receive', callback_data: 'menu:receive' },
     ],
     [
       { text: '🔀 Switch Role', callback_data: 'menu:switch' },

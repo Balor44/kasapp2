@@ -24,6 +24,7 @@ import { acquireLock, releaseLock } from '../utils/lock';
 import { redisClient } from './userState.service';
 import { createLinkCode } from './telegramLink.service';
 import { parseRoleConfirmReply, resolveRoleTarget, roleAlreadyMessage, roleConfirmPrompt, roleSwitchSuccess, settingsMessage } from '../utils/roleToggle';
+import { confirmationSummary, historyFor, recentRecipients, onboardingChecklist, ensureReferralCode, claimReferral, referralConfig, createSupportTicket, statusLookup, merchantSales, track, markFirstTx, notifyUser } from './pilot.service';
 
 
 // Settles a utility purchase in real KAS as a chain of logged operations (see services/payments.ts):
@@ -36,7 +37,7 @@ async function settleBillWithKas(
   successMessage: string
 ): Promise<string> {
   const outcome = await payBillFromUser(user, requiredKAS, bill);
-  if (outcome.status === 'DONE') return `${successMessage}\n💳 *Deducted:* ${requiredKAS.toFixed(4)} KAS`;
+  if (outcome.status === 'DONE') { await markFirstTx(user); await track('bill_completed', user, { kind: bill.kind, amountNaira: bill.amountNaira }); return `${successMessage}\n💳 *Deducted:* ${requiredKAS.toFixed(4)} KAS`; }
   if (outcome.status === 'PENDING') {
     return `⏳ *Payment in progress.* We are confirming it with the provider. You will not be charged twice, and if it fails your KAS is returned automatically.`;
   }
@@ -111,6 +112,13 @@ export const ChatbotService = {
 
 
     const userState = await getUserState(senderPhone);
+    if (user) { void UserModel.updateOne({ _id: user._id }, { $set: { lastActiveAt: new Date() } }).catch(() => undefined); }
+    if (userState.step === 'AWAITING_SUPPORT' && user) {
+      userState.step = ''; await saveUserState(senderPhone, userState);
+      if (msg === 'cancel') return 'Support request cancelled.';
+      const ref = await createSupportTicket(user, rawMsg);
+      return `🆘 *Support request received*\nReference: *${ref}*\nWe will reply here. Check anytime with */status ${ref}*.`;
+    }
 
     // Role toggle confirmation (shared WhatsApp/Telegram). No money moves, so
     // no PIN — just an explicit YES against accidental taps.
@@ -243,6 +251,12 @@ export const ChatbotService = {
         const topic = msg.split(' ')[1];
         return await ChatbotService.parse(phone, `/help ${topic}`);
       }
+      if (['history','transactions','recent'].includes(msg)) return await ChatbotService.parse(phone, '/history');
+      if (['receive','deposit','my address','address'].includes(msg)) return await ChatbotService.parse(phone, '/receive');
+      if (['support','help me','agent'].includes(msg)) return await ChatbotService.parse(phone, '/support');
+      if (['checklist','onboarding','get started'].includes(msg)) return await ChatbotService.parse(phone, '/checklist');
+      if (['referral','invite','refer'].includes(msg)) return await ChatbotService.parse(phone, '/referral');
+      if (['sales','my sales'].includes(msg)) return await ChatbotService.parse(phone, '/sales');
       if (['help', 'commands', 'menu'].includes(msg)) {
         return await ChatbotService.parse(phone, '/help');
       }
@@ -333,14 +347,18 @@ export const ChatbotService = {
     }
 
 
-    if (msg === 'hi' || msg === 'hello' || msg === 'start') {
+    const joinMatch = rawMsg.match(/^(?:hi|hello|start|join)\s+(KAS-[A-Z0-9]{6})$/i);
+    if (msg === 'hi' || msg === 'hello' || msg === 'start' || joinMatch) {
       if (user) {
-        return "Hey, welcome back! 👋\nYou've got " + formatBalance(user) + ' KAS sitting in your wallet.\n\nType *help* if you need a reminder of what I can do.';
+        if (joinMatch) return await claimReferral(user, joinMatch[1]);
+        return "Hey, welcome back! 👋\nYou've got " + formatBalance(user) + ' KAS sitting in your wallet.\n\n' + onboardingChecklist(user);
       }
       user = (await provisionUser(internationalFormat)) || (await UserModel.findOne({ phone: internationalFormat }));
       if (!user) return 'Something went wrong setting up your wallet. Please try again.';
       const address = user.walletAddress;
-      return "Welcome to Kasapp! 🎉 I just set up a wallet for you.\n\nYour address:\n" + address + "\n\n⚠️ Your wallet is secured using AES encryption. Set a PIN via */setpin* to protect it.";
+      await track('signup', user);
+      const refNote = joinMatch ? '\n\n' + (await claimReferral(user, joinMatch[1])) : '';
+      return "Welcome to Kasapp! 🎉 I just set up a wallet for you.\n\nYour address:\n" + address + refNote + "\n\n" + onboardingChecklist(user);
     }
 
 
@@ -357,6 +375,39 @@ export const ChatbotService = {
     }
 
 
+    if (msg === '/history') { if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up."; return await historyFor(user); }
+    if (msg === '/receive') {
+      if (!user?.walletAddress) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      return `📥 *Receive KAS*\n\nYour address:\n\`${user.walletAddress}\`\n\nShare this address or your QR code. Only send native KAS. Deposits notify you here automatically.`;
+    }
+    if (msg === '/support' || msg.startsWith('/support ')) {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const detail = rawMsg.slice('/support'.length).trim();
+      if (!detail) { userState.step = 'AWAITING_SUPPORT'; await saveUserState(senderPhone, userState); return '🆘 *Support*\n\nDescribe the problem in your next message (include any reference or TXID). Type *cancel* to stop.'; }
+      const ref = await createSupportTicket(user, detail);
+      return `🆘 *Support request received*\nReference: *${ref}*\nWe will reply here. Check anytime with */status ${ref}*.`;
+    }
+    if (msg === '/status' || msg.startsWith('/status ')) { if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up."; return await statusLookup(user, rawMsg.slice('/status'.length).trim()); }
+    if (msg === '/recipients' || msg === '/recent') {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const list = await recentRecipients(user);
+      if (!list.length) return '👥 No recent recipients yet. Your last 5 people will show here after you send KAS.';
+      return '👥 *Recent recipients*\n\n' + list.map((r, i) => `${i + 1}. ${r}`).join('\n') + '\n\nSend again: */again [number] [amount]*\nExample: */again 1 50*';
+    }
+    if (msg === '/checklist' || msg === '/onboarding') { if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up."; return onboardingChecklist(user); }
+    if (msg === '/referral' || msg.startsWith('/referral ')) {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const codeArg = rawMsg.split(/\s+/)[1];
+      if (codeArg) return await claimReferral(user, codeArg);
+      const code = await ensureReferralCode(user); const cfg = referralConfig();
+      const bot = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+      return `🎁 *Invite friends*\n\nYour code: *${code}*\nFriends send *join ${code}* on WhatsApp${bot ? ` or open https://t.me/${bot}` : ''} and add the code with */referral ${code}*.\n\n${cfg.rewardKas > 0 ? `You earn *${cfg.rewardKas} KAS* after each friend's first transaction (caps apply).` : 'Rewards are not switched on yet. Your invites still count.'}\nInvites so far: *${user.referralCount || 0}*`;
+    }
+    if (msg === '/sales') {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      if ((user.role || 'user') !== 'merchant') return '🏪 Sales are for merchant accounts. Send */merchant* to switch, then *charge 5000* to request payment.';
+      return await merchantSales(user);
+    }
     if (msg === '/balance') {
       if (!user || !user.walletAddress) return "Looks like you don't have a wallet yet — just say Hi and I'll set one up for you.";
       
@@ -413,7 +464,8 @@ export const ChatbotService = {
       const salt = await bcrypt.genSalt(10);
       const hashedPin = await bcrypt.hash(pinInput, salt);
       await UserModel.updateOne({ phone: senderPhone }, { pin: hashedPin });
-      return '🔒 *Security PIN Saved!*\n\nYour PIN is now active and required when revealing your recovery phrase.';
+      await track('pin_set', user);
+      return '🔒 *Security PIN Saved!*\n\n' + onboardingChecklist({ ...(user.toObject ? user.toObject() : user), pin: hashedPin });
     }
 
 
@@ -433,9 +485,16 @@ export const ChatbotService = {
       if (!user.pin) return '⚠️ *Security PIN Required*\n\nSet a transaction PIN first with */setpin [4-6 digits]*, then try again.';
       if (!(await moneyCommandAllowed(senderPhone))) return "⚠️ Too many payment attempts. Please wait a minute and try again.";
       await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'COMMAND', command: rawMsg } as any);
-      return '🔐 Please reply with your *Transaction PIN* to confirm this payment (or type *cancel* to abort):';
+      return await confirmationSummary(user, rawMsg);
     }
 
+    if (msg.startsWith('/again')) {
+      const parts = rawMsg.split(/\s+/); const idx = Number(parts[1]); const amount = parts[2];
+      if (!user || !idx || !amount) return 'Usage: */again [number] [amount]* — see */recipients* first.';
+      const list = await recentRecipients(user); const target = list[idx - 1];
+      if (!target) return 'That number is not in your recent recipients. Send */recipients* to see the list.';
+      return await ChatbotService.parse(phone, `/send ${target} ${amount}`, { pinVerified: true });
+    }
     if (msg.startsWith('/send')) {
       const parts = rawMsg.split(' ');
       const targetRecipient = parts[1];
@@ -483,7 +542,7 @@ export const ChatbotService = {
       }
 
 
-      const outcome = await sendFromUser(user, toAddress, formatKas(amountSompi, 8));
+      const outcome = await sendFromUser(user, toAddress, formatKas(amountSompi, 8), { recipientLabel: isChainAddress ? targetRecipient : normalizedTargetPhone });
       if (outcome.status === 'REJECTED') {
         return outcome.reason === 'INSUFFICIENT'
           ? `Insufficient balance. You have *${formatBalance(await UserModel.findById(user._id) || user)} KAS*.`
@@ -495,6 +554,7 @@ export const ChatbotService = {
 
 
       const txId = outcome.op.txids[outcome.op.txids.length - 1];
+      await markFirstTx(user); await track('send_completed', user, { sompi: amountSompi.toString() });
       const after = (await UserModel.findById(user._id)) || user;
 
 
@@ -512,11 +572,8 @@ export const ChatbotService = {
       const recipientNotificationText = `🎉 *You received KAS!*\n\n• *Amount:* ${formatKas(amountSompi)} KAS\n• *From:* ${senderPhone}\n• *New Balance:* ${formatBalance(recipientAfter)} KAS\n\nType *balance* to view your total wallet funds or *help* to spend it!`;
 
 
-      try {
-        await sendWhatsAppNotification(normalizedTargetPhone, recipientNotificationText);
-      } catch (err) {
-        console.error('[RECIPIENT_NOTIFICATION_ERROR]', err);
-      }
+      if (!recipientUser.firstFundedAt) await UserModel.updateOne({ _id: recipientUser._id }, { $set: { firstFundedAt: new Date() } });
+      try { await notifyUser(recipientAfter, recipientNotificationText); } catch (err) { console.error('[RECIPIENT_NOTIFICATION_ERROR]', err); }
 
 
       return `✅ *Transfer Successful!*\n\nSent *${formatKas(amountSompi)} KAS* to *${normalizedTargetPhone}*.\n• *TXID:* \`${txId}\`\nYour new balance is *${formatBalance(after)} KAS*.`;
@@ -564,6 +621,8 @@ export const ChatbotService = {
       if (redeemed.status === 'PENDING') return '⏳ *Redemption in progress.* We are confirming it on the network. The funds will arrive in your wallet shortly and the voucher cannot be used twice.';
 
 
+      if (!currentUser.firstFundedAt) await UserModel.updateOne({ _id: currentUser._id }, { $set: { firstFundedAt: new Date() } });
+      await track('voucher_redeemed', currentUser);
       const refreshed = (await UserModel.findById(currentUser._id)) || currentUser;
       const finalTxID = redeemed.op!.txids[redeemed.op!.txids.length - 1];
       return (
@@ -678,7 +737,7 @@ export const ChatbotService = {
       if (topic === 'merchant' || topic === 'settings') {
         return `⚙️ *Account Type & Settings*\n\n*/merchant* - Switch to merchant mode (payment requests)\n*/user* - Switch back to a user account\n*/switchrole* - Switch account type\n*/settings* - View settings\n\nSwitching keeps the same wallet, balance and PIN, and asks you to reply YES to confirm.`;
       }
-      return `⚡ *Kasapp Main Menu* ⚡\nReply with a keyword to see how it works:\n\n💸 *help send* - Transfer KAS\n🎟️ *help redeem* - Load a voucher\n📱 *help bills* - Airtime, data, TV, electricity\n💰 *help wallet* - Balance, PIN, and backup\n🏪 *help merchant* - Merchant mode & settings`;
+      return `⚡ *Kasapp Main Menu* ⚡\nReply with a keyword to see how it works:\n\n💸 *help send* - Transfer KAS\n🎟️ *help redeem* - Load a voucher\n📱 *help bills* - Airtime, data, TV, electricity\n💰 *help wallet* - Balance, PIN, and backup\n🏪 *help merchant* - Merchant mode & settings\n\n🧾 */history* · 📥 */receive* · 👥 */recipients*\n🚀 */checklist* · 🎁 */referral* · 🆘 */support*\n🏪 */sales* (merchants)`;
     }
 
 

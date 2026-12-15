@@ -7,15 +7,17 @@ import { sendFromUser } from './payments';
 import { engine } from './ops';
 import { runWithMessage } from '../utils/requestContext';
 import { isMoneyOutPaused, setMoneyOutPaused } from './killSwitch';
+import { digestText, funnelCounts, funnelText } from './pilot.service';
 
 
 // Set this in your Railway Environment Variables to your personal E.164 number (e.g., +234...)
-const ADMIN_PHONE = process.env.ADMIN_PHONE || ''; 
+const ADMIN_PHONE = process.env.ADMIN_PHONE || '';
+const adminNumbers = () => (process.env.ADMIN_WHATSAPP_NUMBERS || ADMIN_PHONE).split(',').map(s=>s.trim()).filter(Boolean);
 
 
 export const AdminService = {
   isAdmin: (phone: string): boolean => {
-    return phone === ADMIN_PHONE;
+    return adminNumbers().includes(phone);
   },
 
 
@@ -47,6 +49,8 @@ export const AdminService = {
     }
 
 
+    if (command === 'digest') return await digestText();
+    if (command === 'analytics' || command === 'funnel') return funnelText(await funnelCounts());
     // --- /admin withdraw [cold_wallet_address] [amount] ---
     if (command === 'withdraw') {
       const targetAddress = parts[2];
@@ -110,6 +114,6 @@ export const AdminService = {
       return `⚙️ Money-out: *${(await isMoneyOutPaused()) ? 'PAUSED ⏸️' : 'active ▶️'}*`;
     }
 
-    return `⚙️ *Admin Commands:*\n• /admin stats\n• /admin pause | resume | status\n• /admin withdraw [address] [amount]\n• /admin sweep [amount]`;
+    return `⚙️ *Admin Commands:*\n• /admin stats | digest | analytics\n• /admin pause | resume | status\n• /admin withdraw [address] [amount]\n• /admin sweep [amount]`;
   }
 };

@@ -53,7 +53,7 @@ export async function checkMoneyOutLimits(
  * The balance is reduced first (once), the payment runs as a logged operation, and the balance is
  * restored only if the payment is proven not to have left.
  */
-export async function sendFromUser(user: any, toAddress: string, kas: number | string): Promise<PaymentOutcome> {
+export async function sendFromUser(user: any, toAddress: string, kas: number | string, meta: { recipientLabel?: string } = {}): Promise<PaymentOutcome> {
   const sompi = kasToSompi(kas);
   const key = `send:${user._id}:${currentMessageId()}`;
 
@@ -70,6 +70,7 @@ export async function sendFromUser(user: any, toAddress: string, kas: number | s
     amountSompi: sompi.toString(),
     refundUserId: String(user._id),
     refundSompi: sompi.toString(),
+    recipientLabel: meta.recipientLabel,
   });
   if (op.state === "CONFIRMED") return { status: "DONE", op };
   if (op.state === "FAILED") return { status: "REJECTED", reason: "FAILED", message: op.lastError };

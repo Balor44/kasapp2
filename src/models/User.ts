@@ -21,6 +21,9 @@ export interface IUser extends Document {
   telegramId?: string;
   telegramUsername?: string;
   telegramLinkedAt?: Date;
+  referralCode?: string; referredBy?: string; referredAt?: Date; referralRewardPaidAt?: Date;
+  referralRewardsPaidKas?: number; referralCount?: number;
+  firstFundedAt?: Date; firstTxAt?: Date; lastActiveAt?: Date; lastDepositCheckAt?: Date; createdAt?: Date;
 }
 
 const UserSchema = new Schema<IUser>({
@@ -39,7 +42,12 @@ const UserSchema = new Schema<IUser>({
   // Sparse: existing WhatsApp-only users have no telegramId and must not collide.
   telegramId: { type: String, unique: true, sparse: true },
   telegramUsername: { type: String },
-  telegramLinkedAt: { type: Date }
+  telegramLinkedAt: { type: Date },
+  referralCode: { type: String, unique: true, sparse: true },
+  referredBy: { type: String }, referredAt: { type: Date }, referralRewardPaidAt: { type: Date },
+  referralRewardsPaidKas: { type: Number, default: 0 }, referralCount: { type: Number, default: 0 },
+  firstFundedAt: { type: Date }, firstTxAt: { type: Date }, lastActiveAt: { type: Date },
+  lastDepositCheckAt: { type: Date }, createdAt: { type: Date, default: Date.now }
 });
 
 export const UserModel = mongoose.model<IUser>('User', UserSchema);

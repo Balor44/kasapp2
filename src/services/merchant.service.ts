@@ -7,6 +7,7 @@ import { kasToSompi, formatKas } from '../utils/sompi';
 import { userBalanceSompi } from '../utils/balance';
 import { sendFromUser } from './payments';
 import { sendWhatsAppNotification } from './whatsapp.service';
+import { notifyUser, track, markFirstTx } from './pilot.service';
 
 const TTL_SECONDS = Number(process.env.PAYMENT_REQUEST_TTL_SECONDS || 120);
 const MAX_NAIRA = Number(process.env.MERCHANT_MAX_CHARGE_NAIRA || 5_000_000);
@@ -135,7 +136,7 @@ export const MerchantService = {
     if (!claimed) return '⏱️ This payment request expired or was already used. Ask the merchant for a new QR.';
 
     const amountSompi = BigInt(claimed.amountSompi);
-    const outcome = await sendFromUser(buyer, claimed.merchantAddress, formatKas(amountSompi, 8));
+    const outcome = await sendFromUser(buyer, claimed.merchantAddress, formatKas(amountSompi, 8), { recipientLabel: `merchant ${mask(claimed.merchantPhone)}` });
 
     if (outcome.status === 'REJECTED') {
       // Nothing left the wallet: put the request back so the same QR can still be paid until it expires.
@@ -167,14 +168,13 @@ export const MerchantService = {
       console.error('[MERCHANT] LEDGER CREDIT FAILED, needs reconciliation:', claimed.code, outcome.op.key, err);
     }
 
+    await markFirstTx(buyer);
+    await track('merchant_sale', buyer, { code: claimed.code, amountNaira: claimed.amountNaira });
     try {
-      await sendWhatsAppNotification(
-        claimed.merchantPhone,
-        `💰 *Payment received*\n\n${naira(claimed.amountNaira)} (${formatKas(amountSompi)} KAS)\nFrom: ${mask(buyer.phone)}\nCode: ${claimed.code}\nTXID: \`${txid}\``
-      );
-    } catch (err) {
-      console.error('[MERCHANT] merchant notification failed', err);
-    }
+      const merchantUser: any = await UserModel.findById(claimed.merchantId);
+      await notifyUser(merchantUser || { phone: claimed.merchantPhone },
+        `💰 *Payment received*\n\n${naira(claimed.amountNaira)} (${formatKas(amountSompi)} KAS)\nFrom: ${mask(buyer.phone)}\nCode: ${claimed.code}\nTXID: \`${txid}\`\n\nSee */sales* for your history.`);
+    } catch (err) { console.error('[MERCHANT] merchant notification failed', err); }
 
     return (
       `✅ *Payment successful!*\n\nPaid *${naira(claimed.amountNaira)}* (${formatKas(amountSompi)} KAS) to merchant ${mask(claimed.merchantPhone)}.\n` +
