@@ -55,6 +55,8 @@ export interface UserState {
   pendingCommand?: string;
   // Role toggle: target role awaiting YES/NO confirmation.
   pendingRole?: 'user' | 'merchant';
+  // Address shown at PIN confirmation for a .k/.kas name; re-checked before signing.
+  resolvedRecipientAddress?: string;
 }
 
 

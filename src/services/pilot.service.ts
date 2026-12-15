@@ -9,6 +9,8 @@ import { userBalanceSompi, formatBalance } from '../utils/balance';
 import { getKASPriceInNaira, kasForNaira, NAIRA_MARGIN } from '../utils/price';
 import { sendWhatsAppNotification } from './whatsapp.service';
 import { sendTelegramMessage } from './telegram.service';
+import { isDotkName, resolveDotkName } from './dotk.service';
+import { KnsService } from './kns.service';
 
 export const nairaFmt = (n:number)=>'₦'+Math.round(n).toLocaleString('en-NG');
 export async function track(event:string,user?:any,meta:any={}){try{await AnalyticsEventModel.create({event,userId:user?String(user._id):undefined,phone:user?.phone,meta});}catch{}}
@@ -25,10 +27,17 @@ export async function notifyAdmin(text:string){
   if(tg)try{await sendTelegramMessage(Number(tg),text);}catch{}
 }
 /** 2. Pre-PIN confirmation summary: recipient, KAS+naira, fee/margin, total, balance after. */
-export async function confirmationSummary(user:any,command:string):Promise<string>{
+export async function confirmationSummary(user:any,command:string,opts:{resolvedAddress?:string;parentAddress?:string}={}):Promise<string>{
   const p=command.trim().split(/\s+/);const cmd=p[0].toLowerCase();let title='Confirm payment',to='',kas=0,feeKas=0,feeLabel='Kasapp fee',naira:number|null=null;
   try{
-    if(cmd==='/send'){to=p[1]||'';kas=Number(p[2]||0);title='Send KAS';}
+    let resolvedLine='';
+    if(cmd==='/send'){to=p[1]||'';kas=Number(p[2]||0);title='Send KAS';
+      if(isDotkName(to)||/\.kas$/i.test(to)){
+        let resolved=opts.resolvedAddress;let parent=opts.parentAddress;
+        if(!resolved){const r=isDotkName(to)?await resolveDotkName(to):null;resolved=r?.address||(await KnsService.resolveDomain(to))||undefined;parent=r?.parentAddress;}
+        if(!resolved)return `❌ Could not resolve *${to}*. Nothing was sent. Check the name and try again.`;
+        resolvedLine=`\n• Resolved address: \`${resolved}\``+(parent?`\n• Name owner: \`${parent}\``:'');
+      }}
     else if(cmd==='/voucher'){to='Voucher (bearer code)';kas=Number(p[1]||0);title='Create voucher';}
     else if(['/airtime','/data','/electricity','/cable','/water'].includes(cmd)){
       title=cmd.slice(1);to=`${p[1]||''} ${p[2]||''}`.trim();naira=Number(p[3]||0);
@@ -39,7 +48,7 @@ export async function confirmationSummary(user:any,command:string):Promise<strin
     let rateLine='• Naira value: rate unavailable right now';
     try{const rate=await getKASPriceInNaira();naira=kas*rate;rateLine=`• Naira value: ~*${nairaFmt(naira)}*`;}catch{}
     const bal=userBalanceSompi(user);const after=bal-kasToSompi(String(kas));
-    return `🧾 *Confirm: ${title}*\n\n• To: *${to}*\n• Amount: *${kas} KAS*\n${rateLine}\n• ${feeLabel}: *0 KAS* (network fee may apply on chain)\n• Total debit: *${kas} KAS*\n• Balance after: *${formatKas(after>0n?after:0n)} KAS*\n\n🔐 Reply with your *Transaction PIN* to confirm, or *cancel*.`;
+    return `🧾 *Confirm: ${title}*\n\n• To: *${to}*${resolvedLine}\n• Amount: *${kas} KAS*\n${rateLine}\n• ${feeLabel}: *0 KAS* (network fee may apply on chain)\n• Total debit: *${kas} KAS*\n• Balance after: *${formatKas(after>0n?after:0n)} KAS*\n\n🔐 Reply with your *Transaction PIN* to confirm, or *cancel*.`;
   }catch{return '🔐 Please reply with your *Transaction PIN* to confirm this payment (or type *cancel* to abort):';}
 }
 /** 1. History from operations + merchant payment requests. */

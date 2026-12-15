@@ -7,7 +7,7 @@ import { WhatsAppService } from '../services/whatsapp.service';
 import { UserModel } from '../models/User';
 import { ChatbotService } from '../services/chatbot.service';
 import { KaspaService } from '../wallet/kaspa.service';
-import { KnsService } from '../services/kns.service';
+import { resolveNameRecipient, isNameRecipient } from '../services/chatbot.service';
 import { ReceiptService } from '../services/receipt.service';
 import { VtpassService } from '../services/vtpass.service';
 import { PriceService } from '../services/price.service';
@@ -341,22 +341,24 @@ router.post(
 
             // STEP 1: Awaiting Recipient for Send
             if (userState.step === 'AWAITING_RECIPIENT') {
-              let recipient = textBody;
-              if (recipient.toLowerCase().endsWith('.kas')) {
-                await WhatsAppService.sendMessage(senderPhone, `🔍 Resolving KNS domain *${recipient}*...`);
-                const resolvedAddress = await KnsService.resolveDomain(recipient);
-                if (!resolvedAddress) {
+              const recipient = textBody.trim();
+              let resolvedAddress: string | undefined;
+              let parentAddress: string | undefined;
+              if (isNameRecipient(recipient)) {
+                await WhatsAppService.sendMessage(senderPhone, `🔍 Resolving *${recipient.toLowerCase()}*...`);
+                const resolved = await resolveNameRecipient(recipient);
+                if (!resolved) {
                   await WhatsAppService.sendMessage(
                     senderPhone,
-                    `❌ Could not resolve *${recipient}*. Please ensure the domain is registered or enter a standard \`kaspa:q...\` address:`
+                    `❌ Could not resolve *${recipient.toLowerCase()}*. Please ensure the name is registered or enter a standard \`kaspa:q...\` address:`
                   );
                   continue;
                 }
-                await WhatsAppService.sendMessage(senderPhone, `✅ Resolved *${recipient}* to:\n\`${resolvedAddress}\``);
-                recipient = resolvedAddress;
+                resolvedAddress = resolved.address;
+                parentAddress = resolved.parentAddress;
               }
-              await saveUserState(senderPhone, { ...userState, step: 'AWAITING_PIN', recipient: recipient });
-              await WhatsAppService.sendMessage(senderPhone, await confirmationSummary(user, `/send ${recipient} ${userState.amount}`));
+              await saveUserState(senderPhone, { ...userState, step: 'AWAITING_PIN', recipient: recipient, resolvedRecipientAddress: resolvedAddress } as any);
+              await WhatsAppService.sendMessage(senderPhone, await confirmationSummary(user, `/send ${recipient} ${userState.amount}`, { resolvedAddress, parentAddress }));
               continue;
             }
 
@@ -425,8 +427,9 @@ router.post(
                 // Money command confirmed by PIN (slash/NL commands gated in ChatbotService).
                 if ((userState as any).intent === 'COMMAND' && (userState as any).command) {
                   const command = (userState as any).command as string;
+                  const expectedResolvedAddress = (userState as any).resolvedRecipientAddress as string | undefined;
                   await clearUserState(senderPhone);
-                  const result = await ChatbotService.processIncomingMessage(senderPhone, command, { pinVerified: true });
+                  const result = await ChatbotService.processIncomingMessage(senderPhone, command, { pinVerified: true, expectedResolvedAddress });
                   await WhatsAppService.sendMessage(senderPhone, result);
                   continue;
                 }
@@ -455,7 +458,7 @@ router.post(
                   const rawResponse = await ChatbotService.processIncomingMessage(
                     senderPhone,
                     `/send ${targetRecipient} ${targetAmount}`,
-                    { pinVerified: true }
+                    { pinVerified: true, expectedResolvedAddress: (userState as any).resolvedRecipientAddress }
                   );
 
                   if (rawResponse.includes('TXID:') || rawResponse.includes('Successful') || /([a-f0-9]{64})/i.test(rawResponse)) {
@@ -709,28 +712,27 @@ router.post(
                 await saveUserState(senderPhone, { step: 'AWAITING_RECIPIENT', intent: 'SEND_KAS', amount: amount });
                 await WhatsAppService.sendMessage(
                   senderPhone,
-                  `Got it. You want to send *${amount} KAS*.\n\nPlease reply with the recipient's *Kaspa address*, *.kas domain*, or *Phone number*:`
+                  `Got it. You want to send *${amount} KAS*.\n\nPlease reply with the recipient's *Kaspa address*, *.k name* (alice.k), *.kas domain*, or *Phone number*:`
                 );
                 continue;
               }
 
-              let finalRecipient = parsed.recipient;
-              if (finalRecipient.toLowerCase().includes('.kas')) {
-                const match = finalRecipient.match(/([a-zA-Z0-9_-]+)\.kas/i);
-                const domainString = match ? match[0] : finalRecipient;
-
-                await WhatsAppService.sendMessage(senderPhone, `🔍 Resolving KNS domain *${domainString}*...`);
-                const resolved = await KnsService.resolveDomain(finalRecipient);
+              const finalRecipient = parsed.recipient.trim();
+              let resolvedAddress: string | undefined;
+              let parentAddress: string | undefined;
+              if (isNameRecipient(finalRecipient)) {
+                await WhatsAppService.sendMessage(senderPhone, `🔍 Resolving *${finalRecipient.toLowerCase()}*...`);
+                const resolved = await resolveNameRecipient(finalRecipient);
                 if (!resolved) {
                   await saveUserState(senderPhone, { step: 'AWAITING_RECIPIENT', intent: 'SEND_KAS', amount: amount });
-                  await WhatsAppService.sendMessage(senderPhone, `❌ Could not resolve *${domainString}*. Please reply with a valid Kaspa address or Phone number:`);
+                  await WhatsAppService.sendMessage(senderPhone, `❌ Could not resolve *${finalRecipient.toLowerCase()}*. Please reply with a valid Kaspa address or Phone number:`);
                   continue;
                 }
-                await WhatsAppService.sendMessage(senderPhone, `✅ Resolved *${domainString}* to:\n\`${resolved}\``);
-                finalRecipient = resolved;
+                resolvedAddress = resolved.address;
+                parentAddress = resolved.parentAddress;
               }
-              await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'SEND_KAS', amount: amount, recipient: finalRecipient });
-              await WhatsAppService.sendMessage(senderPhone, `Sending *${amount} KAS* to \`${finalRecipient}\`.\n\nPlease reply with your *Transaction PIN* to confirm:`);
+              await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'SEND_KAS', amount: amount, recipient: finalRecipient, resolvedRecipientAddress: resolvedAddress } as any);
+              await WhatsAppService.sendMessage(senderPhone, await confirmationSummary(user, `/send ${finalRecipient} ${amount}`, { resolvedAddress, parentAddress }));
               continue;
             }
 

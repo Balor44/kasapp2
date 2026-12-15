@@ -75,7 +75,7 @@ ALLOWED INTENTS:
 - "GET_ADDRESS": User wants their Kaspa wallet deposit/receiving address or QR code (e.g., "what's my wallet address", "how do I deposit", "receive KAS", "show my address").
 - "GET_SECRET_PHRASE": User asks for their recovery phrase, seed phrase, or private key (e.g., "what's my secret phrase", "show my seed", "view private key").
 - "BALANCE": User wants to check their wallet balance.
-- "SEND_KAS": User wants to send/transfer Kaspa. Extract "amount" (number) and "recipient" (phone number, KNS domain like name.kas, or kaspa: address).
+- "SEND_KAS": User wants to send/transfer Kaspa. Extract "amount" (number) and "recipient" (phone number, .k name like alice.k or bob.alice.k, KNS domain like name.kas, or kaspa: address).
 - "BUY_AIRTIME": User wants airtime. Extract "amount" (number), "provider" (e.g., MTN, Airtel, Glo), and "targetPhone" if specified.
 - "BUY_DATA": User wants internet data. Extract "amount" (number), "provider", and "targetPhone" if specified.
 - "PAY_ELECTRICITY": User wants electricity tokens. Extract "amount", "provider", and "meterNumber".

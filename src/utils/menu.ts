@@ -67,7 +67,7 @@ export function whatsappMenu(menu: 'main' | 'bills' | 'vouchers' | 'more', role?
       title: 'Wallet',
       rows: [
         row('menu_wallet', '💰 Balance', 'See your KAS and address'),
-        row('menu_send', '💸 Send KAS', 'To a phone, address or .kas name'),
+        row('menu_send', '💸 Send KAS', 'Phone, address, .k or .kas name'),
         row('menu_deposit', '📥 Receive KAS', 'Your address and QR code'),
         row('menu_history', '🧾 History', 'Your last 10 transactions'),
         row('menu_recipients', '👥 Recent people', 'Send again in seconds'),
@@ -169,7 +169,7 @@ export function naturalAlias(text: string): MenuAction | null {
 export function helpText(topic = 'main'): string {
   switch (topic) {
     case 'send':
-      return `💸 *Send KAS*\n\nType:\n\`send 08012345678 150\`\n\`send kaspa:qq123... 150\`\n\`send name.kas 150\`\n\nPhone numbers work worldwide with country code. You confirm with your PIN before anything moves.\n\n👥 *Recent people* shows your last 5. Send again with:\n\`again 1 50\``;
+      return `💸 *Send KAS*\n\nType:\n\`send 08012345678 150\`\n\`send kaspa:qq123... 150\`\n\`send alice.k 150\`\n\`send bob.alice.k 150\`\n\`send name.kas 150\`\n\nNames resolve to an address you check before your PIN. Phone numbers work worldwide with country code. You confirm with your PIN before anything moves.\n\n👥 *Recent people* shows your last 5. Send again with:\n\`again 1 50\``;
     case 'bills':
       return `📱 *Bills*\n\nAirtime: \`airtime MTN 08012345678 1000\`\nData: \`data MTN 08012345678 1000\`\nElectricity: \`electricity IKEDC 1234567890 5000\`\nCable TV: \`cable DSTV 1234567890 8500\`\nWater: \`water LSWC 1234567890 3000\`\n\nAmounts are in naira. You see the KAS cost and confirm with your PIN first.\n\n🔁 Type *subscriptions* for automatic recurring bills.`;
     case 'redeem':
@@ -194,7 +194,7 @@ export function helpText(topic = 'main'): string {
         '',
         '💸 *Send KAS*',
         '`send 08012345678 150`',
-        'Phone, kaspa address or .kas name.',
+        'Phone, kaspa address, .k name (alice.k) or .kas name.',
         '',
         '📱 *Bills* — type *bills*',
         'Airtime, data, electricity, cable TV, water, subscriptions.',

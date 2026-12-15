@@ -25,6 +25,8 @@ import { redisClient } from './userState.service';
 import { createLinkCode } from './telegramLink.service';
 import { parseRoleConfirmReply, resolveRoleTarget, roleAlreadyMessage, roleConfirmPrompt, roleSwitchSuccess, settingsMessage } from '../utils/roleToggle';
 import { helpText, naturalAlias } from '../utils/menu';
+import { isDotkName, resolveDotkName, dotkNamesForAddress } from './dotk.service';
+import { KnsService } from './kns.service';
 import { confirmationSummary, historyFor, recentRecipients, onboardingChecklist, ensureReferralCode, claimReferral, referralConfig, createSupportTicket, statusLookup, merchantSales, track, markFirstTx, notifyUser } from './pilot.service';
 
 
@@ -47,13 +49,26 @@ async function settleBillWithKas(
 }
 
 
+/** Resolve a .k (dotk, incl. subnames) or .kas (KNS) recipient. Null = fail closed. */
+export async function resolveNameRecipient(target: string): Promise<{ display: string; address: string; parentAddress?: string } | null> {
+  if (isDotkName(target)) return await resolveDotkName(target);
+  if (/^[a-z0-9][a-z0-9-]*\.kas$/i.test(target.trim())) {
+    const address = await KnsService.resolveDomain(target);
+    return address ? { display: target.trim().toLowerCase(), address } : null;
+  }
+  return null;
+}
+export function isNameRecipient(target: string): boolean {
+  return isDotkName(target) || /^[a-z0-9][a-z0-9-]*\.kas$/i.test(String(target || '').trim());
+}
+
 export const ChatbotService = {
   /**
    * `pinVerified` is server-side only: callers that already checked the PIN
    * (WhatsApp AWAITING_PIN handler) pass it so the money command executes.
    * Direct user messages never carry it, so money commands always prompt.
    */
-  async processIncomingMessage(fromPhone: string, rawMessageText: string, opts: { pinVerified?: boolean } = {}): Promise<string> {
+  async processIncomingMessage(fromPhone: string, rawMessageText: string, opts: { pinVerified?: boolean; expectedResolvedAddress?: string } = {}): Promise<string> {
     try {
       return await this.parse(fromPhone, rawMessageText, opts);
     } catch (error) {
@@ -63,7 +78,7 @@ export const ChatbotService = {
   },
 
 
-  parse: async (phone: string, message: string, opts: { pinVerified?: boolean } = {}): Promise<string> => {
+  parse: async (phone: string, message: string, opts: { pinVerified?: boolean; expectedResolvedAddress?: string } = {}): Promise<string> => {
     const rawMsg = message.trim();
     const msg = rawMsg.toLowerCase();
     const senderPhone = normalizePhone(phone);
@@ -159,15 +174,17 @@ export const ChatbotService = {
       if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
       const verdict = await verifyPinWithLockout(user, senderPhone, rawMsg);
       const command = (userState as any).command as string;
+      const expectedResolvedAddress = (userState as any).resolvedRecipientAddress as string | undefined;
       userState.step = '';
       delete (userState as any).command;
       delete (userState as any).intent;
+      delete (userState as any).resolvedRecipientAddress;
       await saveUserState(senderPhone, userState);
       if (!verdict.ok) return pinVerdictMessage(verdict);
       const lockToken = await acquireLock(redisClient as any, `kasapp:tx_lock:${senderPhone}`, 180_000);
       if (!lockToken) return '⏳ Processing in progress... Please wait a few seconds before trying again.';
       try {
-        return await ChatbotService.parse(phone, command, { pinVerified: true });
+        return await ChatbotService.parse(phone, command, { pinVerified: true, expectedResolvedAddress });
       } finally {
         await releaseLock(redisClient as any, `kasapp:tx_lock:${senderPhone}`, lockToken);
       }
@@ -302,7 +319,7 @@ export const ChatbotService = {
       }
 
 
-      const sendRegex = /^(?:send|transfer)\s+([a-zA-Z0-9:+]+)\s+(\d+(?:\.\d+)?)$/i;
+      const sendRegex = /^(?:send|transfer)\s+([a-zA-Z0-9:+.-]+)\s+(\d+(?:\.\d+)?)$/i;
       const sendMatch = rawMsg.match(sendRegex);
       if (sendMatch) {
         const [, recipient, amount] = sendMatch;
@@ -310,7 +327,7 @@ export const ChatbotService = {
       }
 
 
-      const sendAltRegex = /^(?:send|transfer)\s+(\d+(?:\.\d+)?)\s*(?:kas)?\s*(?:to)?\s*([a-zA-Z0-9:+]+)$/i;
+      const sendAltRegex = /^(?:send|transfer)\s+(\d+(?:\.\d+)?)\s*(?:kas)?\s*(?:to)?\s*([a-zA-Z0-9:+.-]+)$/i;
       const sendAltMatch = rawMsg.match(sendAltRegex);
       if (sendAltMatch) {
         const [, amount, recipient] = sendAltMatch;
@@ -391,7 +408,9 @@ export const ChatbotService = {
     if (msg === '/history') { if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up."; return await historyFor(user); }
     if (msg === '/receive') {
       if (!user?.walletAddress) return "You'll need a wallet first — just say Hi and I'll get you set up.";
-      return `📥 *Receive KAS*\n\nYour address:\n\`${user.walletAddress}\`\n\nShare this address or your QR code. Only send native KAS. Deposits notify you here automatically.`;
+      const dotkNames = await dotkNamesForAddress(user.walletAddress).catch(() => []);
+      const nameLine = dotkNames.length ? `\n\nYour .k name: *${dotkNames[0]}*${dotkNames.length > 1 ? ` (+${dotkNames.length - 1} more)` : ''}` : '';
+      return `📥 *Receive KAS*\n\nYour address:\n\`${user.walletAddress}\`${nameLine}\n\nShare this address or your QR code. Only send native KAS. Deposits notify you here automatically.`;
     }
     if (msg === '/support' || msg.startsWith('/support ')) {
       if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
@@ -506,8 +525,24 @@ export const ChatbotService = {
       if (!user || !user.walletAddress) return "You'll need a wallet first — just say Hi and I'll get you set up.";
       if (!user.pin) return '⚠️ *Security PIN Required*\n\nSet a transaction PIN first with */setpin [4-6 digits]*, then try again.';
       if (!(await moneyCommandAllowed(senderPhone))) return "⚠️ Too many payment attempts. Please wait a minute and try again.";
-      await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'COMMAND', command: rawMsg } as any);
-      return await confirmationSummary(user, rawMsg);
+      // .k/.kas names resolve BEFORE the PIN prompt; the resolved address is
+      // shown in the summary, stored, and re-checked before signing.
+      let summaryCommand = rawMsg;
+      let resolved: { display: string; address: string; parentAddress?: string } | null = null;
+      const sendParts = rawMsg.split(/\s+/);
+      let nameTarget = '';
+      if (sendParts[0].toLowerCase() === '/send') nameTarget = sendParts[1] || '';
+      else if (sendParts[0].toLowerCase() === '/again') {
+        const list = await recentRecipients(user);
+        nameTarget = list[Number(sendParts[1]) - 1] || '';
+        if (isNameRecipient(nameTarget)) summaryCommand = `/send ${nameTarget} ${sendParts[2] || ''}`;
+      }
+      if (isNameRecipient(nameTarget)) {
+        resolved = await resolveNameRecipient(nameTarget);
+        if (!resolved) return `❌ Could not resolve *${nameTarget.toLowerCase()}*. Nothing was sent. Check the name is registered, or use a phone number or kaspa: address.`;
+      }
+      await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'COMMAND', command: rawMsg, resolvedRecipientAddress: resolved?.address } as any);
+      return await confirmationSummary(user, summaryCommand, { resolvedAddress: resolved?.address, parentAddress: resolved?.parentAddress });
     }
 
     if (msg.startsWith('/again')) {
@@ -515,7 +550,7 @@ export const ChatbotService = {
       if (!user || !idx || !amount) return 'Usage: */again [number] [amount]* — see */recipients* first.';
       const list = await recentRecipients(user); const target = list[idx - 1];
       if (!target) return 'That number is not in your recent recipients. Send *recent people* to see the list.';
-      return await ChatbotService.parse(phone, `/send ${target} ${amount}`, { pinVerified: true });
+      return await ChatbotService.parse(phone, `/send ${target} ${amount}`, { pinVerified: true, expectedResolvedAddress: opts.expectedResolvedAddress });
     }
     if (msg.startsWith('/send')) {
       const parts = rawMsg.split(' ');
@@ -524,7 +559,7 @@ export const ChatbotService = {
 
 
       if (!targetRecipient || !amountStr) {
-        return "Usage: *send [phone_or_address] [amount_kas]*\n\n• Global Transfer: `send +12025550123 10`\n• Local Transfer: `send 08012345678 10`\n• External Wallet: `send kaspa:qq123... 10`";
+        return "Usage: *send [phone_or_address] [amount_kas]*\n\n• Global Transfer: `send +12025550123 10`\n• Local Transfer: `send 08012345678 10`\n• External Wallet: `send kaspa:qq123... 10`\n• Name: `send alice.k 10` or `send name.kas 10`";
       }
 
 
@@ -549,12 +584,21 @@ export const ChatbotService = {
 
 
       const isChainAddress = targetRecipient.toLowerCase().startsWith('kaspa:') || targetRecipient.toLowerCase().startsWith('kaspatest:');
+      const isName = isNameRecipient(targetRecipient);
       let toAddress = targetRecipient;
       let recipientUser: any = null;
       let normalizedTargetPhone = '';
 
-
-      if (!isChainAddress) {
+      if (isName) {
+        // Re-resolve immediately before signing; fail closed on 404/mismatch
+        // with the address shown at PIN confirmation.
+        const resolved = await resolveNameRecipient(targetRecipient);
+        if (!resolved) return `❌ Could not resolve *${targetRecipient.toLowerCase()}* just now. Nothing was sent. Please try again.`;
+        if (opts.expectedResolvedAddress && resolved.address.toLowerCase() !== opts.expectedResolvedAddress.toLowerCase()) {
+          return `⚠️ *${resolved.display}* now points to a different address than the one you confirmed. Nothing was sent. Start again and check the resolved address carefully.`;
+        }
+        toAddress = resolved.address;
+      } else if (!isChainAddress) {
         normalizedTargetPhone = normalizePhone(targetRecipient);
         if (!normalizedTargetPhone) return "❌ Invalid phone number. Please include the country code for international numbers.";
         if (normalizedTargetPhone === senderPhone) return "You can't transfer KAS to your own phone number!";
@@ -564,7 +608,7 @@ export const ChatbotService = {
       }
 
 
-      const outcome = await sendFromUser(user, toAddress, formatKas(amountSompi, 8), { recipientLabel: isChainAddress ? targetRecipient : normalizedTargetPhone });
+      const outcome = await sendFromUser(user, toAddress, formatKas(amountSompi, 8), { recipientLabel: isName ? targetRecipient.toLowerCase() : isChainAddress ? targetRecipient : normalizedTargetPhone });
       if (outcome.status === 'REJECTED') {
         return outcome.reason === 'INSUFFICIENT'
           ? `Insufficient balance. You have *${formatBalance(await UserModel.findById(user._id) || user)} KAS*.`
@@ -580,8 +624,9 @@ export const ChatbotService = {
       const after = (await UserModel.findById(user._id)) || user;
 
 
-      if (isChainAddress) {
-        return `✅ *On-Chain Transfer Successful!*\n\n• *Sent:* ${formatKas(amountSompi)} KAS\n• *Recipient:* \`${targetRecipient.slice(0, 12)}...${targetRecipient.slice(-6)}\`\n• *TXID:* \`${txId}\`\n\n💳 *New Balance:* ${formatBalance(after)} KAS`;
+      if (isChainAddress || isName) {
+        const shown = isName ? `*${targetRecipient.toLowerCase()}* (\`${toAddress.slice(0, 12)}...${toAddress.slice(-6)}\`)` : `\`${targetRecipient.slice(0, 12)}...${targetRecipient.slice(-6)}\``;
+        return `✅ *On-Chain Transfer Successful!*\n\n• *Sent:* ${formatKas(amountSompi)} KAS\n• *Recipient:* ${shown}\n• *TXID:* \`${txId}\`\n\n💳 *New Balance:* ${formatBalance(after)} KAS`;
       }
 
 
