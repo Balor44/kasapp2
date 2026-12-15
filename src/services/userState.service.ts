@@ -53,6 +53,8 @@ export interface UserState {
   command?: string;     // money command awaiting PIN confirmation
   // Telegram adapter: money-out command held while awaiting PIN confirmation.
   pendingCommand?: string;
+  // Role toggle: target role awaiting YES/NO confirmation.
+  pendingRole?: 'user' | 'merchant';
 }
 
 

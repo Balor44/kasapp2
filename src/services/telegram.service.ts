@@ -66,6 +66,10 @@ export const TELEGRAM_MENU_MARKUP = {
       { text: '📱 Bills', callback_data: 'menu:bills' },
       { text: '🎟️ Vouchers', callback_data: 'menu:redeem' },
     ],
+    [
+      { text: '🔀 Switch Role', callback_data: 'menu:switch' },
+      { text: '⚙️ Settings', callback_data: 'menu:settings' },
+    ],
     [{ text: '❓ Help', callback_data: 'menu:help' }],
   ],
 };

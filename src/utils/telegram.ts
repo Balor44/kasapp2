@@ -84,6 +84,8 @@ export function callbackToCommand(data: string | undefined): string | null {
     case 'menu:redeem': return '/help redeem';
     case 'menu:send': return '/help send';
     case 'menu:wallet': return '/help wallet';
+    case 'menu:switch': return '/switchrole';
+    case 'menu:settings': return '/settings';
     default: return null;
   }
 }
