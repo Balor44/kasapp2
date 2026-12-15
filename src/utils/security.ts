@@ -56,7 +56,7 @@ export function newTxRef(): string {
 }
 
 /** Commands that move money out and therefore require PIN + tx lock + rate limit. */
-export const MONEY_COMMANDS = ['/send', '/voucher', '/airtime', '/data', '/electricity', '/cable', '/water'];
+export const MONEY_COMMANDS = ['/send', '/voucher', '/airtime', '/data', '/electricity', '/cable', '/water', '/again'];
 export function isMoneyCommand(msg: string): boolean {
   const m = msg.trim().toLowerCase();
   return MONEY_COMMANDS.some((cmd) => m === cmd || m.startsWith(cmd + ' '));

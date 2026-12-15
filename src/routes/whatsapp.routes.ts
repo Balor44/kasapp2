@@ -20,6 +20,7 @@ import { payBillFromUser } from '../services/payments';
 import { MerchantService } from '../services/merchant.service';
 import { sendWhatsAppImage } from '../services/whatsappMedia';
 import { verifyPinWithLockout, pinVerdictMessage, moneyCommandAllowed } from '../services/pinGuard';
+import { confirmationSummary } from '../services/pilot.service';
 
 const router = Router();
 
@@ -291,6 +292,22 @@ router.post(
               continue;
             }
 
+            if (['/receive','receive','deposit'].includes(textBody.toLowerCase()) && user.walletAddress) {
+              try {
+                const QRCode = (await import('qrcode')).default;
+                const png = await QRCode.toBuffer(user.walletAddress, { type: 'png', width: 600, margin: 2 });
+                await sendWhatsAppImage(senderPhone, png, `📥 Receive KAS\n${user.walletAddress}\nOnly send native KAS. Deposits notify you here.`);
+              } catch {
+                const result = await ChatbotService.processIncomingMessage(senderPhone, '/receive');
+                await WhatsAppService.sendMessage(senderPhone, result);
+              }
+              continue;
+            }
+            if ((userState as any).step === 'AWAITING_SUPPORT') {
+              const result = await ChatbotService.processIncomingMessage(senderPhone, textBody);
+              await WhatsAppService.sendMessage(senderPhone, result);
+              continue;
+            }
             // Role toggle YES/NO confirmation is owned by the shared core.
             if ((userState as any).step === 'AWAITING_ROLE_CONFIRM') {
               const result = await ChatbotService.processIncomingMessage(senderPhone, textBody);
@@ -336,10 +353,7 @@ router.post(
                 recipient = resolvedAddress;
               }
               await saveUserState(senderPhone, { ...userState, step: 'AWAITING_PIN', recipient: recipient });
-              await WhatsAppService.sendMessage(
-                senderPhone,
-                `Sending *${userState.amount} KAS* to \`${recipient}\`.\n\nPlease enter your *Transaction PIN* to confirm (or type *cancel* to abort):`
-              );
+              await WhatsAppService.sendMessage(senderPhone, await confirmationSummary(user, `/send ${recipient} ${userState.amount}`));
               continue;
             }
 
@@ -359,10 +373,7 @@ router.post(
                 selectedVariationCode: selectedPlan.variation_code
               });
               const displayTarget = userState.targetPhone === senderPhone ? 'this line' : `\`${userState.targetPhone}\``;
-              await WhatsAppService.sendMessage(
-                senderPhone,
-                `Purchase *${selectedPlan.name}* (₦${selectedPlan.variation_amount}) for ${displayTarget}.\n\nPlease reply with your *Transaction PIN* to confirm:`
-              );
+              await WhatsAppService.sendMessage(senderPhone, `Purchase *${selectedPlan.name}* for ${displayTarget}.\n\n` + await confirmationSummary(user, `/data ${(userState as any).network || ''} ${userState.targetPhone || senderPhone} ${selectedPlan.variation_amount}`));
               continue;
             }
 
@@ -565,7 +576,7 @@ router.post(
             // DIRECT SLASH-COMMAND PASSTHROUGH (Bypasses AI completely)
             // ===============================================================
             if (textBody.startsWith('/')) {
-              if (/^\/(send|voucher|airtime|data|electricity|cable|water|redeem)\b/i.test(textBody) && !(await moneyCommandAllowed(senderPhone))) {
+              if (/^\/(send|voucher|airtime|data|electricity|cable|water|redeem|again)\b/i.test(textBody) && !(await moneyCommandAllowed(senderPhone))) {
                 await WhatsAppService.sendMessage(senderPhone, '⚠️ Too many payment attempts. Please wait a minute and try again.');
                 continue;
               }

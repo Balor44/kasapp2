@@ -1,6 +1,7 @@
 import app from './app';
 import { connectDB } from './database/connect';
 import { initRecurringPaymentsCron } from './jobs/recurringPayments.cron';
+import { initPilotJobs } from './jobs/pilot.cron';
 import { KaspaService } from './wallet/kaspa.service';
 import { NetworkMismatchError } from './utils/network';
 import { validateEnvironment } from './utils/envCheck';
@@ -29,6 +30,7 @@ if (envReport.errors.length > 0) {
 
 
 initRecurringPaymentsCron();
+initPilotJobs();
 
 
 const start = async () => {

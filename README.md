@@ -119,3 +119,6 @@ Known limits, so nobody is surprised:
 ## License
 
 MIT. See `LICENSE`.
+
+## Pilot features
+`/history` · pre-PIN confirmation summary (fee/margin + naira + balance after) · `/receive` QR + external deposit notifications (watcher job) · `/support` + `/status [ref]` · admin daily digest (`/admin digest`, 07:00 Lagos) + stuck-operation alerts · `/recipients` + `/again [n] [amount]` · `/checklist` onboarding (no money out until PIN set) · merchant `/sales` + payment notifications on WhatsApp and Telegram · `/referral` (rewards OFF by default; set REFERRAL_REWARD_KAS, REFERRAL_REWARD_CAP_KAS, REFERRAL_MAX_PER_REFERRER to enable capped payouts) · `/admin analytics` pilot funnel.
