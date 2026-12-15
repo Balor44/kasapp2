@@ -308,6 +308,13 @@ async function handleUpdate(incoming: TelegramIncoming): Promise<void> {
     return;
   }
 
+  // Role toggle YES/NO confirmation is owned by the shared core.
+  if (state.step === 'AWAITING_ROLE_CONFIRM') {
+    const reply = await ChatbotService.processIncomingMessage(user.phone, text);
+    await sendTelegramMessage(incoming.chatId, reply, { replyMarkup: TELEGRAM_MENU_MARKUP });
+    return;
+  }
+
   // Seed-export PIN step is owned by the shared core state machine.
   if (state.step === 'AWAITING_EXPORT_PIN') {
     const reply = await ChatbotService.processIncomingMessage(user.phone, text);

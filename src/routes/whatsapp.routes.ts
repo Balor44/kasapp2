@@ -151,6 +151,8 @@ router.post(
             if (buttonId === 'role_user') command = 'role:user';
             if (buttonId === 'role_merchant') command = 'role:merchant';
             if (buttonId === 'menu_charge') command = 'charge';
+            if (buttonId === 'menu_switch_role') command = '/switchrole';
+            if (buttonId === 'menu_settings') command = '/settings';
 
             if (command) {
               message.type = 'text';
@@ -263,12 +265,7 @@ router.post(
               continue;
             }
 
-            // Upgrade an existing account to merchant
-            if (textBody.toLowerCase() === '/merchant') {
-              await UserModel.updateOne({ _id: user._id }, { $set: { role: 'merchant' } });
-              await WhatsAppService.sendMessage(senderPhone, '🏪 Merchant mode is on. Send *charge 5000* to request ₦5,000 from a buyer.');
-              continue;
-            }
+            // /merchant, /user, /switchrole, /settings fall through to the shared core (confirm step).
 
             // Merchant: "charge 5000" or just "charge"
             const chargeMatch = textBody.match(/^\/?charge\s+([\d,]+(?:\.\d{1,2})?)$/i);
@@ -276,7 +273,7 @@ router.post(
               if (user.role !== 'merchant') {
                 await WhatsAppService.sendMessage(
                   senderPhone,
-                  'Payment requests are a merchant feature. Send */merchant* to switch this account to a merchant account.'
+                  'Payment requests are a merchant feature. Send */merchant* and reply YES to switch this account to a merchant account.'
                 );
                 continue;
               }
@@ -291,6 +288,13 @@ router.post(
                 console.error('[CHARGE_ERROR]', err);
                 await WhatsAppService.sendMessage(senderPhone, '❌ Could not create the QR code. Please try again.');
               }
+              continue;
+            }
+
+            // Role toggle YES/NO confirmation is owned by the shared core.
+            if ((userState as any).step === 'AWAITING_ROLE_CONFIRM') {
+              const result = await ChatbotService.processIncomingMessage(senderPhone, textBody);
+              await WhatsAppService.sendMessage(senderPhone, result);
               continue;
             }
 
@@ -778,6 +782,17 @@ router.post(
                 {
                   title: 'Security',
                   rows: [{ id: 'menu_phrase', title: '🔑 Secret Phrase', description: 'View your recovery seed' }]
+                },
+                {
+                  title: 'Settings',
+                  rows: [
+                    {
+                      id: 'menu_switch_role',
+                      title: user.role === 'merchant' ? '👤 Switch to User' : '🏪 Switch to Merchant',
+                      description: 'Same wallet, balance and PIN'
+                    },
+                    { id: 'menu_settings', title: '⚙️ Settings', description: 'Account type and PIN' }
+                  ]
                 },
                 // NEW: merchants get a "Request Payment" row
                 ...(user.role === 'merchant'

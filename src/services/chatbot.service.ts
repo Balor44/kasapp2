@@ -23,6 +23,7 @@ import { AdminService } from './admin.service';
 import { acquireLock, releaseLock } from '../utils/lock';
 import { redisClient } from './userState.service';
 import { createLinkCode } from './telegramLink.service';
+import { parseRoleConfirmReply, resolveRoleTarget, roleAlreadyMessage, roleConfirmPrompt, roleSwitchSuccess, settingsMessage } from '../utils/roleToggle';
 
 
 // Settles a utility purchase in real KAS as a chain of logged operations (see services/payments.ts):
@@ -110,6 +111,38 @@ export const ChatbotService = {
 
 
     const userState = await getUserState(senderPhone);
+
+    // Role toggle confirmation (shared WhatsApp/Telegram). No money moves, so
+    // no PIN — just an explicit YES against accidental taps.
+    if (userState.step === 'AWAITING_ROLE_CONFIRM' && userState.pendingRole) {
+      const target = userState.pendingRole;
+      const reply = parseRoleConfirmReply(rawMsg);
+      if (reply === 'other') {
+        return `Please reply *YES* to switch to ${target === 'merchant' ? '🏪 Merchant' : '👤 User'}, or *NO* to cancel.`;
+      }
+      userState.step = '';
+      delete userState.pendingRole;
+      await saveUserState(senderPhone, userState);
+      if (reply === 'no') return '🚫 Role switch cancelled. Nothing changed.';
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      await UserModel.updateOne({ _id: user._id }, { $set: { role: target } });
+      return roleSwitchSuccess(target);
+    }
+
+    // Role toggle + settings (shared core, both channels).
+    if (['/merchant', '/user', '/switchrole'].includes(msg)) {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const target = resolveRoleTarget(msg, user.role)!;
+      if ((user.role || 'user') === target) return roleAlreadyMessage(target);
+      userState.step = 'AWAITING_ROLE_CONFIRM';
+      userState.pendingRole = target;
+      await saveUserState(senderPhone, userState);
+      return roleConfirmPrompt(target);
+    }
+    if (msg === '/settings' || msg === 'settings') {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      return settingsMessage(user.role);
+    }
 
     // Pending money command awaiting PIN (channels that route text straight here;
     // WhatsApp intercepts AWAITING_PIN first and calls back with pinVerified).
@@ -642,7 +675,10 @@ export const ChatbotService = {
       if (topic === 'wallet') {
         return `🔐 *Wallet Management*\n\n*Check Balance:*\n\`balance\`\n\n*Set Security PIN:*\n\`/setpin [4-6 digits]\`\n\n*Backup Recovery Phrase:*\n\`export\``;
       }
-      return `⚡ *Kasapp Main Menu* ⚡\nReply with a keyword to see how it works:\n\n💸 *help send* - Transfer KAS\n🎟️ *help redeem* - Load a voucher\n📱 *help bills* - Airtime, data, TV, electricity\n💰 *help wallet* - Balance, PIN, and backup`;
+      if (topic === 'merchant' || topic === 'settings') {
+        return `⚙️ *Account Type & Settings*\n\n*/merchant* - Switch to merchant mode (payment requests)\n*/user* - Switch back to a user account\n*/switchrole* - Switch account type\n*/settings* - View settings\n\nSwitching keeps the same wallet, balance and PIN, and asks you to reply YES to confirm.`;
+      }
+      return `⚡ *Kasapp Main Menu* ⚡\nReply with a keyword to see how it works:\n\n💸 *help send* - Transfer KAS\n🎟️ *help redeem* - Load a voucher\n📱 *help bills* - Airtime, data, TV, electricity\n💰 *help wallet* - Balance, PIN, and backup\n🏪 *help merchant* - Merchant mode & settings`;
     }
 
 
