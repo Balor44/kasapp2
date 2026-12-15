@@ -51,6 +51,8 @@ export interface UserState {
   availableDataPlans?: any[];
   selectedVariationCode?: string;
   command?: string;     // money command awaiting PIN confirmation
+  // Telegram adapter: money-out command held while awaiting PIN confirmation.
+  pendingCommand?: string;
 }
 
 

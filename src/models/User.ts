@@ -16,6 +16,11 @@ export interface IUser extends Document {
   role?: UserRole;
   // NEW (optional, for later): shown to buyers on the confirm screen instead of a masked phone.
   businessName?: string;
+  // Telegram identity linked to this phone-keyed user (same wallet/database as WhatsApp).
+  // Stored as a string: Telegram ids can exceed Number.MAX_SAFE_INTEGER.
+  telegramId?: string;
+  telegramUsername?: string;
+  telegramLinkedAt?: Date;
 }
 
 const UserSchema = new Schema<IUser>({
@@ -30,7 +35,11 @@ const UserSchema = new Schema<IUser>({
   appliedRefs: { type: [String], default: [] },
   pin: { type: String, default: null },
   role: { type: String, enum: ['user', 'merchant'], default: 'user' },
-  businessName: { type: String }
+  businessName: { type: String },
+  // Sparse: existing WhatsApp-only users have no telegramId and must not collide.
+  telegramId: { type: String, unique: true, sparse: true },
+  telegramUsername: { type: String },
+  telegramLinkedAt: { type: Date }
 });
 
 export const UserModel = mongoose.model<IUser>('User', UserSchema);
