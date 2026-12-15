@@ -68,23 +68,14 @@ export async function answerTelegramCallback(callbackQueryId: string): Promise<v
 /** Inline menu shown after linking / on /start. Callback data maps in utils/telegram.ts. */
 export const TELEGRAM_MENU_MARKUP = {
   inline_keyboard: [
-    [
-      { text: '💰 Balance', callback_data: 'menu:balance' },
-      { text: '💸 Send KAS', callback_data: 'menu:send' },
-    ],
-    [
-      { text: '📱 Bills', callback_data: 'menu:bills' },
-      { text: '🎟️ Vouchers', callback_data: 'menu:redeem' },
-    ],
-    [
-      { text: '🧾 History', callback_data: 'menu:history' },
-      { text: '📥 Receive', callback_data: 'menu:receive' },
-    ],
-    [
-      { text: '🔀 Switch Role', callback_data: 'menu:switch' },
-      { text: '⚙️ Settings', callback_data: 'menu:settings' },
-    ],
-    [{ text: '❓ Help', callback_data: 'menu:help' }],
+    [{ text: '💰 Balance', callback_data: 'menu:balance' }, { text: '💸 Send KAS', callback_data: 'menu:send' }],
+    [{ text: '📥 Receive', callback_data: 'menu:receive' }, { text: '🧾 History', callback_data: 'menu:history' }],
+    [{ text: '📱 Bills', callback_data: 'menu:bills' }, { text: '🎟️ Vouchers', callback_data: 'menu:vouchers' }],
+    [{ text: '👥 Recent People', callback_data: 'menu:recipients' }, { text: '🚀 Checklist', callback_data: 'menu:checklist' }],
+    [{ text: '🎁 Invite Friends', callback_data: 'menu:referral' }, { text: '🏪 Sales', callback_data: 'menu:sales' }],
+    [{ text: '🧾 Request Payment', callback_data: 'menu:charge' }, { text: '🔁 Subscriptions', callback_data: 'menu:subscriptions' }],
+    [{ text: '⚙️ Settings', callback_data: 'menu:settings' }, { text: '🔀 Switch Role', callback_data: 'menu:switch' }],
+    [{ text: '🆘 Support', callback_data: 'menu:support' }, { text: '❓ Help', callback_data: 'menu:help' }],
   ],
 };
 

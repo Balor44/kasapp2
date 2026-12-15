@@ -24,6 +24,7 @@ import {
   TelegramIncoming,
 } from '../utils/telegram';
 import { normalizePhone } from '../utils/phone';
+import { naturalAlias } from '../utils/menu';
 import { enterMessage } from '../utils/requestContext';
 
 /**
@@ -159,7 +160,19 @@ async function handleFreeText(incoming: TelegramIncoming, user: any, text: strin
   }
 
   const lower = text.trim().toLowerCase();
-  if (['hi', 'hello', 'start', 'balance', 'bal', 'check balance', 'my balance', 'wallet', 'help', 'commands', 'menu', 'export', 'export seed', 'backup', 'show seed'].includes(lower) || lower.startsWith('help ') || /^(redeem|claim)\b/i.test(text.trim())) {
+  const alias = naturalAlias(text);
+  if (alias?.kind === 'command') {
+    const reply = await ChatbotService.processIncomingMessage(user.phone, alias.command);
+    await sendTelegramMessage(incoming.chatId, reply, alias.command === '/help' ? { replyMarkup: TELEGRAM_MENU_MARKUP } : {});
+    return;
+  }
+  if (alias?.kind === 'prompt') { await sendTelegramMessage(incoming.chatId, alias.text); return; }
+  if (alias?.kind === 'submenu') {
+    const reply = await ChatbotService.processIncomingMessage(user.phone, alias.menu === 'main' ? '/help' : `/help ${alias.menu}`);
+    await sendTelegramMessage(incoming.chatId, reply, { replyMarkup: TELEGRAM_MENU_MARKUP });
+    return;
+  }
+  if (['hi', 'hello', 'start', 'export seed', 'show seed'].includes(lower) || lower.startsWith('help ') || /^(redeem|claim|status|again|setpin|charge)\b/i.test(text.trim())) {
     const reply = await ChatbotService.processIncomingMessage(user.phone, text);
     await sendTelegramMessage(incoming.chatId, reply);
     return;
@@ -344,6 +357,11 @@ async function handleUpdate(incoming: TelegramIncoming): Promise<void> {
       const png = await QRCode.toBuffer(user.walletAddress, { type: 'png', width: 600, margin: 2 });
       await sendTelegramPhoto(incoming.chatId, png, `Receive KAS\n${user.walletAddress}`);
     } catch { await runCoreCommand(incoming, user, command); }
+    return;
+  }
+  if (command === '/help' || command === '/menu' || command?.startsWith('/help ')) {
+    const reply = await ChatbotService.processIncomingMessage(user.phone, command);
+    await sendTelegramMessage(incoming.chatId, reply, { replyMarkup: TELEGRAM_MENU_MARKUP });
     return;
   }
   if (command) {
