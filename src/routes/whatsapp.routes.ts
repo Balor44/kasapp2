@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import express from 'express';
 import crypto from 'crypto';
-import bcrypt from 'bcrypt';
 import { getUserState, saveUserState, clearUserState, redisClient } from '../services/userState.service';
 import { parseWhatsAppMessage } from '../services/aiParser';
 import { WhatsAppService } from '../services/whatsapp.service';
@@ -20,6 +19,7 @@ import { payBillFromUser } from '../services/payments';
 // NEW (merchant route)
 import { MerchantService } from '../services/merchant.service';
 import { sendWhatsAppImage } from '../services/whatsappMedia';
+import { verifyPinWithLockout, pinVerdictMessage, moneyCommandAllowed } from '../services/pinGuard';
 
 const router = Router();
 
@@ -60,9 +60,7 @@ const verifyMetaSignature = (req: Request, res: Response, buf: Buffer, encoding:
   const expectedSigBuf = Buffer.from(expectedSignature);
 
   if (sigBuf.length !== expectedSigBuf.length || !crypto.timingSafeEqual(sigBuf, expectedSigBuf)) {
-    console.error(`[WEBHOOK_REJECTED] ❌ Signature mismatch!`);
-    console.error(`   Expected: ${expectedSignature}`);
-    console.error(`   Received: ${signature}`);
+    console.error('[WEBHOOK_REJECTED] ❌ Signature mismatch!');
     throw new Error('Invalid signature');
   }
 
@@ -99,7 +97,7 @@ router.post(
 
     try {
       const bodyText = req.body.toString();
-      console.log(`[WEBHOOK_BODY] Payload received:`, bodyText.substring(0, 300) + '...');
+      console.log('[WEBHOOK] Payload received.'); // body may contain PINs/voucher codes: never log it
 
       const body = JSON.parse(bodyText);
       if (body.object !== 'whatsapp_business_account') {
@@ -170,10 +168,13 @@ router.post(
             const userState = (await getUserState(senderPhone)) || {};
 
             // Security Logging (Redact PINs)
-            if (userState.step === 'AWAITING_PIN' || userState.step === 'AWAITING_NEW_PIN' || userState.step === 'AWAITING_EXPORT_PIN') {
-              console.log(`[Received Text] ${senderPhone}: "***REDACTED_PIN***"`);
+            if (
+              userState.step === 'AWAITING_PIN' || userState.step === 'AWAITING_NEW_PIN' || userState.step === 'AWAITING_EXPORT_PIN' || userState.step === 'CONFIRM_SUB' ||
+              /^\/(setpin|redeem)\b/i.test(textBody) || /^redeem\b/i.test(textBody)
+            ) {
+              console.log(`[Received Text] ${senderPhone}: "***REDACTED***"`);
             } else {
-              console.log(`[Received Text] ${senderPhone}: "${textBody}"`);
+              console.log(`[Received Text] ${senderPhone}: "${textBody.replace(/KASP-[A-Z0-9-]+/gi, 'KASP-[redacted]')}"`);
             }
 
             // User Lookup / Auto-Provisioning
@@ -388,10 +389,10 @@ router.post(
                 continue;
               }
 
-              const isMatch = await bcrypt.compare(textBody, user.pin);
-              if (!isMatch) {
+              const verdict = await verifyPinWithLockout(user, senderPhone, textBody);
+              if (!verdict.ok) {
                 await clearUserState(senderPhone);
-                await WhatsAppService.sendMessage(senderPhone, '❌ *Incorrect Security PIN.*\n\nTransaction has been cancelled.');
+                await WhatsAppService.sendMessage(senderPhone, pinVerdictMessage(verdict));
                 continue;
               }
 
@@ -403,6 +404,15 @@ router.post(
               }
 
               try {
+                // Money command confirmed by PIN (slash/NL commands gated in ChatbotService).
+                if ((userState as any).intent === 'COMMAND' && (userState as any).command) {
+                  const command = (userState as any).command as string;
+                  await clearUserState(senderPhone);
+                  const result = await ChatbotService.processIncomingMessage(senderPhone, command, { pinVerified: true });
+                  await WhatsAppService.sendMessage(senderPhone, result);
+                  continue;
+                }
+
                 // NEW: Merchant QR payment. Placed BEFORE the "Processing..." message to save a round trip.
                 if ((userState as any).intent === 'PAY_MERCHANT') {
                   const result = await MerchantService.settlePayment(user, (userState as any).requestId as string);
@@ -426,7 +436,8 @@ router.post(
 
                   const rawResponse = await ChatbotService.processIncomingMessage(
                     senderPhone,
-                    `/send ${targetRecipient} ${targetAmount}`
+                    `/send ${targetRecipient} ${targetAmount}`,
+                    { pinVerified: true }
                   );
 
                   if (rawResponse.includes('TXID:') || rawResponse.includes('Successful') || /([a-f0-9]{64})/i.test(rawResponse)) {
@@ -550,6 +561,10 @@ router.post(
             // DIRECT SLASH-COMMAND PASSTHROUGH (Bypasses AI completely)
             // ===============================================================
             if (textBody.startsWith('/')) {
+              if (/^\/(send|voucher|airtime|data|electricity|cable|water|redeem)\b/i.test(textBody) && !(await moneyCommandAllowed(senderPhone))) {
+                await WhatsAppService.sendMessage(senderPhone, '⚠️ Too many payment attempts. Please wait a minute and try again.');
+                continue;
+              }
               const directResponse = await ChatbotService.processIncomingMessage(senderPhone, textBody);
               await WhatsAppService.sendMessage(senderPhone, directResponse);
               continue;
@@ -570,7 +585,7 @@ router.post(
             }
 
             const parsed = await parseWhatsAppMessage(textBody);
-            console.log(`[AI Intent Result]`, parsed);
+            console.log(`[AI Intent Result] ${parsed.intent}`); // parsed may contain a PIN: log intent only
 
             if (parsed.intent === 'GET_ADDRESS') {
               if (user?.walletAddress) {
@@ -607,7 +622,7 @@ router.post(
                 await WhatsAppService.sendMessage(senderPhone, '⚠️ Please provide the voucher code you want to redeem.\nExample: *Redeem KAS-123456*');
                 continue;
               }
-              await WhatsAppService.sendMessage(senderPhone, `🔄 Verifying voucher \`${code}\`...`);
+              await WhatsAppService.sendMessage(senderPhone, '🔄 Verifying your voucher...');
               const resultMessage = await ChatbotService.processIncomingMessage(senderPhone, `/redeem ${code}`);
               await WhatsAppService.sendMessage(senderPhone, resultMessage);
               if (resultMessage.includes('Successful') || resultMessage.includes('✅')) {

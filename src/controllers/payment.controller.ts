@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { RechargeCardModel, IRechargeCard } from '../models/RechargeCard';
 import { nairaToKAS } from '../utils/price';
 import { verifyPaystackSignature } from '../utils/webhookSignature';
+import { hashVoucherCode, newTxRef } from '../utils/security';
 
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || '';
@@ -43,7 +44,7 @@ export const PaymentController = {
       }
 
 
-      const tx_ref = `KASAPP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const tx_ref = newTxRef(); // crypto-random: references must not be guessable
       const redirect_url = req.body.redirect_url || `${req.headers.origin || 'https://mykasapp.com'}/`;
 
 
@@ -138,7 +139,8 @@ export const PaymentController = {
 
       try {
         const newVoucher = (await RechargeCardModel.create({
-          code: voucherCode,
+          code: hashVoucherCode(voucherCode), // hash at rest; plaintext never stored or logged
+          funded: true,
           amount: kasAmount,
           amountNaira: amountNaira,
           transactionRef: reference,
@@ -147,7 +149,7 @@ export const PaymentController = {
           createdAt: new Date(),
         })) as unknown as IRechargeCard;
 
-        console.log(`[Paystack Voucher Created] Code: ${newVoucher.code} | Value: ${kasAmount} KAS | Phone: ${userPhone}`);
+        console.log(`[Paystack Voucher Created] Value: ${kasAmount} KAS | Phone: ${userPhone} | Ref: ${reference}`);
       } catch (createError: any) {
         // Duplicate transactionRef: another delivery of the same event won the race. Safe to acknowledge.
         if (createError?.code === 11000 && createError?.keyPattern?.transactionRef) {
@@ -187,15 +189,14 @@ export const PaymentController = {
       }
 
 
-      const waUrl = buildWhatsAppRedeemUrl(voucher.code);
-
-
+      // Status only. The voucher code is a bearer instrument and is never
+      // returned here (this endpoint is unauthenticated); codes are hashed at
+      // rest, so it could not be recovered anyway. Delivery is via WhatsApp.
       return res.status(200).json({
         status: 'success',
-        code: voucher.code,
+        redeemed: voucher.used,
         amountKas: voucher.amount,
         amountNaira: voucher.amountNaira,
-        whatsapp_url: waUrl,
       });
     } catch (error: any) {
       console.error('[Verify Voucher Error]:', error);

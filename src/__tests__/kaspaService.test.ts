@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { freshRequire, installMocks, pkg } from './helpers/loader';
+import { freshRequire, installMocks, pkg, local } from './helpers/loader';
 
 
 const PHRASE = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu';
@@ -21,15 +21,21 @@ function makeKaspa(scenario: Scenario) {
 
 
   class RpcClient {
-    constructor(url: string, encoding: number, networkId: string) {
-      calls.rpcConstructor.push({ url, encoding, networkId });
+    constructor(config: any) {
+      calls.rpcConstructor.push(config);
     }
     async connect(options: any) {
       calls.connect.push(options);
       if (scenario.connectFails) throw new Error('no public node available');
     }
     async getServerInfo() {
-      return { networkId: scenario.nodeNetwork ?? 'mainnet', isSynced: scenario.isSynced ?? true };
+      return { networkId: scenario.nodeNetwork ?? 'mainnet', isSynced: scenario.isSynced ?? true, hasUtxoIndex: true };
+    }
+    async getBalanceByAddress() {
+      calls.utxoQueries++;
+      if (scenario.utxoFails) throw new Error('rpc timeout');
+      const entries = scenario.entries ?? [{ amount: 250_000_000n }];
+      return { balance: entries.reduce((s: bigint, e: any) => s + BigInt(e.amount || 0), 0n) };
     }
     async getUtxosByAddresses() {
       calls.utxoQueries++;
@@ -75,7 +81,7 @@ function makeKaspa(scenario: Scenario) {
   }
 
 
-  return { calls, module: { RpcClient, XPrv, Generator } };
+  return { calls, module: { RpcClient, XPrv, Generator, Resolver: class {}, Encoding: { Borsh: 1 } } };
 }
 
 
@@ -88,7 +94,7 @@ describe('KaspaService network safety', () => {
     process.env.KASPA_NETWORK = network;
     const kaspa = makeKaspa(scenario);
     restore = installMocks([
-      pkg('kaspa-wasm', kaspa.module),
+      local('/vendor/kaspa/kaspa', kaspa.module),
       pkg('bip39', { generateMnemonic: () => PHRASE, mnemonicToSeedSync: () => Buffer.from('00', 'hex') }),
       pkg('isomorphic-ws', { __esModule: true, default: class {} }),
     ]);
@@ -116,7 +122,7 @@ describe('KaspaService network safety', () => {
     const { service, calls } = load('mainnet', {});
     const balance = await service.getBalance('kaspa:qqabc');
     assert.equal(balance, 2.5);
-    // V2 check: it should pass 'mainnet' and encoding '1' (Borsh) to the constructor
+    // Config object: networkId 'mainnet', encoding 1 (Borsh), public-node Resolver
     assert.equal(calls.rpcConstructor[0].networkId, 'mainnet');
     assert.equal(calls.rpcConstructor[0].encoding, 1);
     assert.equal(calls.disconnects, 1);

@@ -46,7 +46,7 @@ export const handleWebhook = async (req: Request, res: Response): Promise<void> 
     if (!text.trim()) return;
 
 
-    console.log(`[WhatsApp Webhook] From: ${phone} | Text: "${text}"`);
+    console.log(`[WhatsApp Webhook] From: ${phone}`); // message text may contain PINs/codes: never log it
 
 
     // 2. Process message through ChatbotService engine

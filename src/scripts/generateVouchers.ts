@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { RechargeCardModel } from '../models/RechargeCard';
 import { generateVoucherCode } from '../utils/voucherCode';
+import { hashVoucherCode } from '../utils/security';
 
 
 const MONGO_URI = process.env.MONGODB_URI;
@@ -16,7 +17,9 @@ async function generateVouchers(amount: number, count: number) {
     while (!saved) {
       const code = generateVoucherCode();
       try {
-        await RechargeCardModel.create({ code, amount, used: false });
+        // Hash at rest, and NOT funded: script-minted cards are not redeemable
+        // until the operator funds them and marks funded:true (see SECURITY.md).
+        await RechargeCardModel.create({ code: hashVoucherCode(code), amount, used: false, funded: false });
         codes.push(code);
         saved = true;
       } catch (error: any) {

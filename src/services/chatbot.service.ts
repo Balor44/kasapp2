@@ -13,10 +13,15 @@ import { decryptMnemonic } from '../utils/crypto.utils';
 import { VaultService } from '../wallet/vault.service';
 import { getOperatorSeed } from '../utils/operator';
 import { kasToSompi, formatKas } from '../utils/sompi';
-import { balanceFields, formatBalance, userBalanceSompi } from '../utils/balance';
+import { formatBalance, userBalanceSompi } from '../utils/balance';
 import { sendFromUser, payBillFromUser, hasOpenOperations } from './payments';
 import { redeemOnChain, createVoucher } from './vouchers';
 import { provisionUser } from './user.service';
+import { verifyPinWithLockout, pinVerdictMessage, moneyCommandAllowed } from './pinGuard';
+import { isWeakPin, isMoneyCommand } from '../utils/security';
+import { AdminService } from './admin.service';
+import { acquireLock, releaseLock } from '../utils/lock';
+import { redisClient } from './userState.service';
 
 
 // Settles a utility purchase in real KAS as a chain of logged operations (see services/payments.ts):
@@ -39,9 +44,14 @@ async function settleBillWithKas(
 
 
 export const ChatbotService = {
-  async processIncomingMessage(fromPhone: string, rawMessageText: string): Promise<string> {
+  /**
+   * `pinVerified` is server-side only: callers that already checked the PIN
+   * (WhatsApp AWAITING_PIN handler) pass it so the money command executes.
+   * Direct user messages never carry it, so money commands always prompt.
+   */
+  async processIncomingMessage(fromPhone: string, rawMessageText: string, opts: { pinVerified?: boolean } = {}): Promise<string> {
     try {
-      return await this.parse(fromPhone, rawMessageText);
+      return await this.parse(fromPhone, rawMessageText, opts);
     } catch (error) {
       console.error(`[Chatbot Error] Processing message for ${fromPhone}:`, error);
       return "An unexpected error occurred. Type *help* to see what I can do.";
@@ -49,7 +59,7 @@ export const ChatbotService = {
   },
 
 
-  parse: async (phone: string, message: string): Promise<string> => {
+  parse: async (phone: string, message: string, opts: { pinVerified?: boolean } = {}): Promise<string> => {
     const rawMsg = message.trim();
     const msg = rawMsg.toLowerCase();
     const senderPhone = normalizePhone(phone);
@@ -78,14 +88,17 @@ export const ChatbotService = {
      
       if (isFinancialCommand) {
         try {
-          // Skip while money is in flight: the chain still shows funds that are already committed.
+          // Credit-only sync: external deposits (chain > ledger) are credited once.
+          // The ledger is NEVER overwritten downwards/upwards wholesale — debited
+          // funds committed to bills/vouchers must not resurrect from a chain read.
           if (!(await hasOpenOperations(String(user._id)))) {
             const onChainSompi = await KaspaService.getBalanceSompi(user.walletAddress);
-            // If mainnet disagrees with Mongo, mainnet wins
-            if (onChainSompi !== userBalanceSompi(user)) {
-              Object.assign(user, balanceFields(onChainSompi));
-              await UserModel.updateOne({ _id: user._id }, { $set: balanceFields(onChainSompi) });
-              console.log(`[Ledger Sync] Updated ${user.phone} balance to ${formatKas(onChainSompi)} KAS`);
+            const ledgerSompi = userBalanceSompi(user);
+            if (onChainSompi > ledgerSompi) {
+              const { ledger } = await import('./ledger.mongo');
+              await ledger.credit(String(user._id), onChainSompi - ledgerSompi, `deposit-sync:${user.walletAddress}:${onChainSompi}`);
+              user = (await UserModel.findById(user._id)) || user;
+              console.log(`[Ledger Sync] Credited external deposit for ${user.phone}; balance ${formatKas(userBalanceSompi(user))} KAS`);
             }
           }
         } catch (syncError) {
@@ -96,6 +109,32 @@ export const ChatbotService = {
 
 
     const userState = await getUserState(senderPhone);
+
+    // Pending money command awaiting PIN (channels that route text straight here;
+    // WhatsApp intercepts AWAITING_PIN first and calls back with pinVerified).
+    if (userState.step === 'AWAITING_PIN' && (userState as any).intent === 'COMMAND' && (userState as any).command) {
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const verdict = await verifyPinWithLockout(user, senderPhone, rawMsg);
+      const command = (userState as any).command as string;
+      userState.step = '';
+      delete (userState as any).command;
+      delete (userState as any).intent;
+      await saveUserState(senderPhone, userState);
+      if (!verdict.ok) return pinVerdictMessage(verdict);
+      const lockToken = await acquireLock(redisClient as any, `kasapp:tx_lock:${senderPhone}`, 180_000);
+      if (!lockToken) return '⏳ Processing in progress... Please wait a few seconds before trying again.';
+      try {
+        return await ChatbotService.parse(phone, command, { pinVerified: true });
+      } finally {
+        await releaseLock(redisClient as any, `kasapp:tx_lock:${senderPhone}`, lockToken);
+      }
+    }
+
+    // Admin commands (pause/resume/sweep/stats), admin phone only.
+    if (msg.startsWith('/admin')) {
+      if (!AdminService.isAdmin(senderPhone)) return "Sorry, I didn't quite catch that. Type *help* to see everything I can do.";
+      return await AdminService.processCommand(senderPhone, rawMsg);
+    }
 
 
     if (msg === '/auto' || msg === 'auto' || msg === '/recurring' || msg === 'recurring' || msg === 'subscriptions') {
@@ -128,12 +167,11 @@ export const ChatbotService = {
       }
 
 
-      const isMatch = await bcrypt.compare(rawMsg, user.pin);
-     
-      if (!isMatch) {
+      const verdict = await verifyPinWithLockout(user, senderPhone, rawMsg);
+      if (!verdict.ok) {
         userState.step = '';
         await saveUserState(senderPhone, userState);
-        return '❌ *Incorrect Security PIN.*\n\nExport request cancelled for your protection.';
+        return pinVerdictMessage(verdict);
       }
 
 
@@ -279,13 +317,20 @@ export const ChatbotService = {
       if (!user || !user.walletAddress) return "Looks like you don't have a wallet yet — just say Hi and I'll set one up for you.";
       
       try {
+        const open = await hasOpenOperations(String(user._id));
+        if (open) {
+          // Money is in flight: the ledger (already debited) is the truth.
+          // Showing/overwriting with the chain balance would resurrect committed funds.
+          return `💰 *Wallet Balance*\n\nAddress: \`${user.walletAddress}\`\n\nBalance: *${formatBalance(user)} KAS*\n⏳ A payment is still being confirmed.`;
+        }
         const onChainSompi = await KaspaService.getBalanceSompi(user.walletAddress);
-        const liveBalance = Number(onChainSompi) / 100000000;
-        
-        // Update DB silently just to keep records somewhat close, but never trust it
-        await UserModel.updateOne({ _id: user._id }, { $set: balanceFields(onChainSompi) });
-        
-        return `💰 *Live Wallet Balance*\n\nAddress: \`${user.walletAddress}\`\n\nBalance: *${liveBalance} KAS*`;
+        const ledgerSompi = userBalanceSompi(user);
+        if (onChainSompi > ledgerSompi) {
+          const { ledger } = await import('./ledger.mongo');
+          await ledger.credit(String(user._id), onChainSompi - ledgerSompi, `deposit-sync:${user.walletAddress}:${onChainSompi}`);
+          user = (await UserModel.findById(user._id)) || user;
+        }
+        return `💰 *Wallet Balance*\n\nAddress: \`${user.walletAddress}\`\n\nBalance: *${formatBalance(user)} KAS*`;
       } catch (error) {
         console.error('[ON-CHAIN BALANCE ERROR]', error);
         // Fallback to DB *only* if the RPC node goes down
@@ -306,10 +351,9 @@ export const ChatbotService = {
         if (!oldPinInput || !newPinInput || !/^\d{4,6}$/.test(oldPinInput) || !/^\d{4,6}$/.test(newPinInput)) {
           return '🔒 *Update Security PIN*\n\nUsage: */setpin [old_pin] [new_pin]*\nExample: */setpin 1234 9999*';
         }
-        const isOldPinCorrect = await bcrypt.compare(oldPinInput, user.pin);
-        if (!isOldPinCorrect) {
-          return '❌ *Incorrect Current PIN.*\n\nPIN update rejected for your protection.';
-        }
+        const verdict = await verifyPinWithLockout(user, senderPhone, oldPinInput);
+        if (!verdict.ok) return pinVerdictMessage(verdict);
+        if (isWeakPin(newPinInput)) return '❌ *PIN too weak.* Choose 4-6 digits that are not a sequence or repeated digit (not 1234 or 1111).';
         const salt = await bcrypt.genSalt(10);
         const hashedNewPin = await bcrypt.hash(newPinInput, salt);
         await UserModel.updateOne({ phone: senderPhone }, { pin: hashedNewPin });
@@ -321,6 +365,7 @@ export const ChatbotService = {
       if (!pinInput || !/^\d{4,6}$/.test(pinInput)) {
         return '❌ *Invalid PIN Format*\n\nPIN must be 4 to 6 digits.\nExample: */setpin 4921*';
       }
+      if (isWeakPin(pinInput)) return '❌ *PIN too weak.* Choose 4-6 digits that are not a sequence or repeated digit (not 1234 or 1111).';
       const salt = await bcrypt.genSalt(10);
       const hashedPin = await bcrypt.hash(pinInput, salt);
       await UserModel.updateOne({ phone: senderPhone }, { pin: hashedPin });
@@ -338,6 +383,14 @@ export const ChatbotService = {
       return '🔒 *Security Check*\n\nPlease reply with your 4-6 digit Security PIN to reveal your recovery phrase:';
     }
 
+
+    if (isMoneyCommand(msg) && !opts.pinVerified) {
+      if (!user || !user.walletAddress) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      if (!user.pin) return '⚠️ *Security PIN Required*\n\nSet a transaction PIN first with */setpin [4-6 digits]*, then try again.';
+      if (!(await moneyCommandAllowed(senderPhone))) return "⚠️ Too many payment attempts. Please wait a minute and try again.";
+      await saveUserState(senderPhone, { step: 'AWAITING_PIN', intent: 'COMMAND', command: rawMsg } as any);
+      return '🔐 Please reply with your *Transaction PIN* to confirm this payment (or type *cancel* to abort):';
+    }
 
     if (msg.startsWith('/send')) {
       const parts = rawMsg.split(' ');

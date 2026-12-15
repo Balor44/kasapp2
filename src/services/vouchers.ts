@@ -7,6 +7,9 @@ import { engine } from "./ops";
 import { generateVoucherCode } from "../utils/voucherCode";
 import { currentMessageId } from "../utils/requestContext";
 import { Operation } from "./ops/types";
+import { hashVoucherCode, voucherCodeLookup, FUNDED_VOUCHER } from "../utils/security";
+import { checkMoneyOutLimits } from "./payments";
+import { isMoneyOutPaused, MONEY_OUT_PAUSED_MESSAGE } from "./killSwitch";
 
 /**
  * Redeeming a voucher is a small state machine so a crash can never lose or duplicate money:
@@ -14,11 +17,12 @@ import { Operation } from "./ops/types";
  * The credit is keyed by "voucher:<code>", so retrying it any number of times credits once.
  */
 export async function redeemToUser(code: string, phone: string): Promise<{ status: "OK" | "INVALID" | "NO_USER"; creditedSompi?: bigint }> {
+  if (await isMoneyOutPaused()) return { status: "INVALID" };
   const user = await UserModel.findOne({ phone });
   if (!user) return { status: "NO_USER" };
 
   const card = await RechargeCardModel.findOneAndUpdate(
-    { code, used: false },
+    { ...voucherCodeLookup(code), used: false, ...FUNDED_VOUCHER },
     { $set: { used: true, usedBy: phone, usedAt: new Date(), claimState: "CLAIMED" } },
     { new: true }
   );
@@ -50,7 +54,7 @@ export async function recoverVouchers(olderThanMs = 120_000, limit = 50): Promis
       await RechargeCardModel.updateOne({ _id: card._id }, { $set: { creditedAt: new Date() } });
       fixed++;
     } catch (err: any) {
-      log.error("voucher recovery failed", { code: card.code, error: err?.message });
+      log.error("voucher recovery failed", { cardId: String(card._id), error: err?.message });
     }
   }
   return fixed;
@@ -80,8 +84,9 @@ async function runChainRedeem(card: any, user: any): Promise<Operation> {
 }
 
 export async function redeemOnChain(code: string, user: any): Promise<{ status: "INVALID" | "OK" | "PENDING" | "FAILED"; op?: Operation; amount?: number; message?: string }> {
+  if (await isMoneyOutPaused()) return { status: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
   const card: any = await RechargeCardModel.findOneAndUpdate(
-    { code, used: false },
+    { ...voucherCodeLookup(code), used: false, ...FUNDED_VOUCHER },
     { $set: { used: true, usedBy: user.phone, usedAt: new Date(), claimState: "PAYOUT" } },
     { new: true }
   );
@@ -104,7 +109,7 @@ export async function recoverChainRedemptions(olderThanMs = 120_000, limit = 50)
       await runChainRedeem(card, user);
       n++;
     } catch (err: any) {
-      log.error("chain redemption recovery failed", { code: card.code, error: err?.message });
+      log.error("chain redemption recovery failed", { cardId: String(card._id), error: err?.message });
     }
   }
   return n;
@@ -120,7 +125,7 @@ export async function recoverChainRedemptions(olderThanMs = 120_000, limit = 50)
  */
 async function finalizeFunding(card: any): Promise<{ status: "OK" | "PENDING" | "FAILED"; code: string; message?: string }> {
   const user: any = await UserModel.findOne({ phone: card.purchasedByPhone });
-  if (!user) return { status: "PENDING", code: card.code };
+  if (!user) return { status: "PENDING", code: card.plainCode || card.code };
   const sompi = kasToSompi(card.amount);
   const op = await engine.execute(card.transactionRef, "PAYOUT", {
     fromWallet: `user:${user._id}`,
@@ -133,15 +138,15 @@ async function finalizeFunding(card: any): Promise<{ status: "OK" | "PENDING" | 
   if (op.state === "CONFIRMED") {
     await RechargeCardModel.updateOne(
       { _id: card._id, claimState: "FUNDING" },
-      { $set: { used: false, fundingTxId: op.txids[op.txids.length - 1] }, $unset: { claimState: "" } }
+      { $set: { used: false, funded: true, fundingTxId: op.txids[op.txids.length - 1] }, $unset: { claimState: "" } }
     );
-    return { status: "OK", code: card.code };
+    return { status: "OK", code: card.plainCode || card.code };
   }
   if (op.state === "FAILED") {
     await RechargeCardModel.deleteOne({ _id: card._id, claimState: "FUNDING" });
-    return { status: "FAILED", code: card.code, message: op.lastError };
+    return { status: "FAILED", code: card.plainCode || card.code, message: op.lastError };
   }
-  return { status: "PENDING", code: card.code };
+  return { status: "PENDING", code: card.plainCode || card.code };
 }
 
 export async function createVoucher(user: any, amountKas: number | string): Promise<{ status: "OK" | "PENDING" | "FAILED" | "INSUFFICIENT"; code?: string; amount?: number; message?: string }> {
@@ -149,15 +154,19 @@ export async function createVoucher(user: any, amountKas: number | string): Prom
   const operator = (process.env.OPERATOR_WALLET_ADDRESS || "").trim();
   if (!operator) return { status: "FAILED", message: "Vouchers are temporarily unavailable." };
 
+  if (await isMoneyOutPaused()) return { status: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
   const key = `vfund:${user._id}:${currentMessageId()}`;
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
+  if (!limits.ok) return { status: "FAILED", message: limits.message };
   const debit = await ledger.debit(String(user._id), sompi, `debit:${key}`);
   if (debit === "INSUFFICIENT") return { status: "INSUFFICIENT" };
 
+  const plainCode = generateVoucherCode();
   const card: any = await RechargeCardModel.findOneAndUpdate(
     { transactionRef: key },
     {
       $setOnInsert: {
-        code: generateVoucherCode(),
+        code: hashVoucherCode(plainCode), // only the hash is stored; plaintext is shown to the creator once
         amount: Number(sompi) / 100000000,
         vaultAddress: operator,
         purchasedByPhone: user.phone,
@@ -168,7 +177,10 @@ export async function createVoucher(user: any, amountKas: number | string): Prom
     },
     { upsert: true, new: true }
   );
+  card.plainCode = plainCode;
   const result = await finalizeFunding(card);
+  // On an idempotent retry the original plaintext cannot be recovered from the hash;
+  // the creator already received it on first success.
   return { ...result, amount: card.amount };
 }
 
@@ -182,7 +194,7 @@ export async function recoverVoucherFunding(olderThanMs = 120_000, limit = 50): 
       await finalizeFunding(card);
       n++;
     } catch (err: any) {
-      log.error("voucher funding recovery failed", { code: card.code, error: err?.message });
+      log.error("voucher funding recovery failed", { cardId: String(card._id), error: err?.message });
     }
   }
   return n;

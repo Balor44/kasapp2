@@ -15,8 +15,11 @@ describe('send limits', () => {
     assert.equal((r as any).reason, 'PER_DAY');
   });
   it('allows exactly the day limit', () => assert.equal(checkLimits(5_000_000_000n, 20_000_000_000n, limits).ok, true));
-  it('unset or invalid means no limit', () => {
-    assert.equal(checkLimits(10n ** 15n, 0n, readLimits({})).ok, true);
-    assert.equal(checkLimits(10n ** 15n, 0n, readLimits({ MAX_SEND_KAS_PER_TX: 'abc' })).ok, true);
+  it('unset or invalid falls back to pilot defaults (100/tx, 200/day), never unlimited', () => {
+    const defaults = readLimits({});
+    assert.equal(defaults.perTxSompi, 10_000_000_000n);
+    assert.equal(defaults.perDaySompi, 20_000_000_000n);
+    assert.equal(checkLimits(10n ** 15n, 0n, defaults).ok, false);
+    assert.equal(readLimits({ MAX_SEND_KAS_PER_TX: 'abc' }).perTxSompi, 10_000_000_000n);
   });
 });

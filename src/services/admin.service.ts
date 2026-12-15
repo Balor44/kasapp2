@@ -6,6 +6,7 @@ import { kasToSompi, formatKas } from '../utils/sompi';
 import { sendFromUser } from './payments';
 import { engine } from './ops';
 import { runWithMessage } from '../utils/requestContext';
+import { isMoneyOutPaused, setMoneyOutPaused } from './killSwitch';
 
 
 // Set this in your Railway Environment Variables to your personal E.164 number (e.g., +234...)
@@ -96,6 +97,19 @@ export const AdminService = {
     }
 
 
-    return `⚙️ *Admin Commands:*\n• /admin stats\n• /admin withdraw [address] [amount]\n• /admin sweep [amount]`;
+    // --- /admin pause | resume | status : kill switch for all money-out paths ---
+    if (command === 'pause') {
+      await setMoneyOutPaused(true);
+      return '⏸️ *Money-out paused.* Sends, bills, voucher create/redeem, merchant redeem and subscription billing are blocked. Balances and inbound credits still work. /admin resume to lift.';
+    }
+    if (command === 'resume') {
+      await setMoneyOutPaused(false);
+      return '▶️ *Money-out resumed.*' + (process.env.MONEY_OUT_PAUSED ? '\n⚠️ MONEY_OUT_PAUSED is still set in the environment, so payments remain paused until it is removed and the service restarts.' : '');
+    }
+    if (command === 'status') {
+      return `⚙️ Money-out: *${(await isMoneyOutPaused()) ? 'PAUSED ⏸️' : 'active ▶️'}*`;
+    }
+
+    return `⚙️ *Admin Commands:*\n• /admin stats\n• /admin pause | resume | status\n• /admin withdraw [address] [amount]\n• /admin sweep [amount]`;
   }
 };

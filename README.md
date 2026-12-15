@@ -92,13 +92,28 @@ Upgrading an existing database (take a backup first, both commands are dry runs 
 
 Known limits, so nobody is surprised:
 
-*   The balance shown in the database is a cache of the user's on chain wallet. Credits that exist only in the database (a voucher redeemed through the REST API) are replaced by the chain balance the next time the user runs a balance sync. Use WhatsApp redemption, which pays on chain.
+*   The database ledger is the spendable balance. Chain reads only ever credit external deposits; they never overwrite the ledger, so funds committed to a bill or voucher cannot reappear. Use WhatsApp redemption, which pays on chain.
 *   One operator hot wallet pays everything. Set `OPERATOR_MIN_RESERVE_KAS`, keep only a few days of float in it, and move the rest with `/admin sweep` to a cold wallet whose seed is never on the server (`COLD_WALLET_ADDRESS`).
 *   Seeds are encrypted with one `ENCRYPTION_KEY`. Anyone with the database and that key can spend user funds. This is a custodial design.
-*   Set `MAX_SEND_KAS_PER_DAY` and `MAX_SEND_KAS_PER_TX`.
+*   Money-out limits are always on: `MAX_SEND_KAS_PER_TX` / `MAX_SEND_KAS_PER_DAY` default to 100 / 200 KAS (pilot caps) and apply to sends, bills, voucher creation and subscriptions.
 *   Test on testnet with crash injection (kill the server right after a send, and while a provider call is in flight) before using real money.
 *   Report vulnerabilities privately by opening a security advisory on GitHub rather than a public issue.
 
+
+## Fees and fee routing
+
+*   **Naira conversions (bills, voucher purchases):** the user pays the spot KAS value of the naira amount **plus a 5% margin** (`kasForNaira` in `src/utils/price.ts`). Example: a ₦5,000 bill at ₦50/KAS costs 105 KAS (100 spot + 5 margin). The KAS moves on chain from the user wallet to the **operator wallet** (`OPERATOR_WALLET_ADDRESS`); the operator buys the bill from its prefunded naira provider balance and keeps the margin in the operator wallet. On proven provider failure the full KAS amount is refunded on chain.
+*   **WhatsApp bill flow** quotes a rate with a 2% spread (`rate * 0.98`) before PIN confirmation; the deducted KAS likewise routes to the operator wallet.
+*   **Voucher creation:** the voucher's KAS value moves user → operator wallet and is held there until redemption pays it out. No separate voucher fee is charged.
+*   **Sends:** no Kasapp fee; only the Kaspa network priority fee (`KASPA_PRIORITY_FEE_SOMPI`, default 10,000 sompi) applies.
+*   **Sweep:** `/admin sweep [amount]` (admin phone only) moves operator hot-wallet funds above `OPERATOR_MIN_RESERVE_KAS` to `COLD_WALLET_ADDRESS`, whose seed is never on the server. Margin revenue accumulates in the operator wallet and is swept the same way.
+
+## Pilot safety controls
+
+*   Every money-out command (send, voucher, bills, subscriptions) requires the user's PIN, with lockout after 5 failed attempts (15 minutes), a per-user transaction lock, and rate limiting. Weak PINs (1234, 1111, sequences) are rejected.
+*   Voucher codes are stored only as SHA-256 hashes and are redeemable only if funded (paid for or funded on chain). `GET /api/payment/verify` returns status only, never a code.
+*   Kill switch: `/admin pause` / `/admin resume` (admin phone), `POST /api/admin/pause` (admin key), or `MONEY_OUT_PAUSED=1` in the environment. Pausing blocks all money-out paths; balances and inbound credits keep working.
+*   See `SECURITY.md` for reporting, operator checklist (credential rotation, backups, monitoring) and known residual risks.
 
 ## License
 
