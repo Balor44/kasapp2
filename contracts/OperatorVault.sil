@@ -1,0 +1,143 @@
+pragma silverscript ^0.1.0;
+
+// OperatorVault — covenant tranche vault for the Kasapp operator wallet.
+//
+// PROBLEM THIS SOLVES
+// Today the operator wallet is a single-key hot wallet: whoever holds (or
+// steals) that one key can drain every sompi in it, to any address, at once.
+// This covenant holds the operator reserve in ONE UTXO whose spend rules are
+// enforced by consensus, not by server code:
+//
+//   release      hot key only, at most `releaseCapSompi`, at most once per
+//                `releasePeriodDaa`, and ONLY to the pinned hot-float address.
+//                The remainder must recreate this exact covenant, so the rule
+//                perpetuates and the age clock restarts on the successor.
+//   largeRelease hot + cold co-sign (cold key never lives on the server),
+//                up to `largeCapSompi`, still only to the pinned hot address.
+//   sweepToCold  hot OR guardian key, everything to the pinned cold address.
+//                The emergency exit: funds can always be pulled out of reach,
+//                never redirected.
+//   topUp        hot key merges a refill input into the canonical vault UTXO
+//                instead of fragmenting the reserve across many UTXOs (each
+//                fragment would carry its own release cap and age clock).
+//
+// A stolen hot key can therefore extract at most releaseCapSompi per period,
+// and even that only into the pinned hot-float address — never to the thief.
+// The blast radius becomes "hot float balance + one tranche per period until
+// someone sweeps", instead of "the whole reserve, instantly".
+//
+// Constructor parameters are baked into the redeem script (the P2SH hash
+// commits to them). Rotating any key or cap means sweeping to cold and
+// funding a fresh vault; there is no admin edit path. That is intentional.
+//
+// STATUS: prototype. Compiled with silverc v1.0.0 and exercised on
+// testnet-10 only. Do not fund on mainnet without an independent audit of
+// this script and the transaction-construction code that spends it.
+
+contract OperatorVault(
+    pubkey hotPk,
+    pubkey coldPk,
+    pubkey guardianPk,
+    int releaseCapSompi,
+    int largeCapSompi,
+    int releasePeriodDaa,
+    int maxFeeSompi,
+    int minSuccessorSompi
+) {
+    // Shared shape for release / largeRelease: exactly one input (this vault),
+    // output[0] pays the pinned hot float, output[1] (if any) recreates this
+    // covenant with the change. Fee is an explicit argument bounded by
+    // maxFeeSompi so a spender cannot siphon value to miners (or to their
+    // own mining) beyond that bound. With one input and the outputs pinned,
+    // input == outputs + fee is enforced by consensus value conservation.
+    function checkTranche(int amount, int fee, int cap) {
+        require(amount > 0);
+        require(amount <= cap);
+        require(fee > 0);
+        require(fee <= maxFeeSompi);
+        require(tx.inputs.length == 1);
+
+        int inputValue = tx.inputs[this.activeInputIndex].value;
+        int change = inputValue - amount - fee;
+        require(change >= 0);
+
+        byte[36] hotLock = new ScriptPubKeyP2PK(hotPk);
+        require(tx.outputs[0].scriptPubKey == byte[](hotLock));
+        require(tx.outputs[0].value == amount);
+
+        if (change == 0) {
+            // Terminal tranche: the vault is emptied exactly, no successor.
+            require(tx.outputs.length == 1);
+        } else {
+            // Successor must be worth keeping (no dust vaults) and must be
+            // this exact covenant again — same script, fresh age clock.
+            require(change >= minSuccessorSompi);
+            require(tx.outputs.length == 2);
+            require(tx.outputs[1].scriptPubKey == tx.inputs[this.activeInputIndex].scriptPubKey);
+            require(tx.outputs[1].value == change);
+        }
+    }
+
+    // Routine refill of the hot float. Rate-limited by UTXO age: the
+    // successor created by a release cannot release again until it is
+    // releasePeriodDaa old. At 10 BPS, 864000 DAA ~= 24 hours.
+    entry release(sig hotSig, int amount, int fee) {
+        require(checkSig(hotSig, hotPk));
+        require(this.ageDaa >= releasePeriodDaa);
+        checkTranche(amount, fee, releaseCapSompi);
+    }
+
+    // Exceptional refill above the routine cap. Requires the offline cold
+    // key to co-sign, so a server compromise alone cannot invoke it. No age
+    // requirement: the co-sign is the control. Destination is still pinned.
+    entry largeRelease(sig hotSig, sig coldSig, int amount, int fee) {
+        require(checkSig(hotSig, hotPk));
+        require(checkSig(coldSig, coldPk));
+        checkTranche(amount, fee, largeCapSompi);
+    }
+
+    // Emergency / end-of-life exit. Everything to the pinned cold address,
+    // no successor. Callable by the hot key (normal wind-down) or by a
+    // separate guardian key held off-server (compromise response: pull the
+    // reserve out of reach even if the server is hostile). Neither caller
+    // can redirect the funds — the destination is baked in.
+    function checkSweep(int fee) {
+        require(fee > 0);
+        require(fee <= maxFeeSompi);
+        require(tx.inputs.length == 1);
+        require(tx.outputs.length == 1);
+        byte[36] coldLock = new ScriptPubKeyP2PK(coldPk);
+        require(tx.outputs[0].scriptPubKey == byte[](coldLock));
+        require(tx.outputs[0].value == tx.inputs[this.activeInputIndex].value - fee);
+    }
+
+    entry sweepByHot(sig hotSig, int fee) {
+        require(checkSig(hotSig, hotPk));
+        checkSweep(fee);
+    }
+
+    entry sweepByGuardian(sig guardianSig, int fee) {
+        require(checkSig(guardianSig, guardianPk));
+        checkSweep(fee);
+    }
+
+    // Refill without fragmentation: input[0] is this vault, input[1] is a
+    // funding UTXO (its own script — normally the cold/funder P2PK — must
+    // also validate, so the funder really signed). The single output
+    // recreates this covenant with the combined value. Note the successor's
+    // age resets, so the next routine release waits a full period; plan
+    // refills accordingly, or use largeRelease for urgent refills.
+    // The hot signature requirement stops a stranger griefing the age clock
+    // with dust top-ups.
+    entry topUp(sig hotSig, int fee) {
+        require(checkSig(hotSig, hotPk));
+        require(fee > 0);
+        require(fee <= maxFeeSompi);
+        require(this.activeInputIndex == 0);
+        require(tx.inputs.length == 2);
+        require(tx.outputs.length == 1);
+        require(tx.inputs[1].value > 0);
+        require(tx.outputs[0].scriptPubKey == tx.inputs[0].scriptPubKey);
+        require(tx.outputs[0].value == tx.inputs[0].value + tx.inputs[1].value - fee);
+    }
+}
