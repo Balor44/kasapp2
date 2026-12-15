@@ -8,6 +8,7 @@ export interface IRechargeCard extends Document {
   transactionRef?: string;
   purchasedByPhone?: string;
   used: boolean;
+  funded?: boolean; // true only when paid for / funded on chain; unfunded cards are not redeemable
   usedBy?: string;
   usedAt?: Date;
   createdAt: Date;
@@ -32,6 +33,7 @@ const RechargeCardSchema = new Schema({
   transactionRef: { type: String, unique: true, sparse: true },
   purchasedByPhone: { type: String },
   used: { type: Boolean, default: false },
+  funded: { type: Boolean, default: false },
   usedBy: { type: String },
   usedAt: { type: Date },
   createdAt: { type: Date, default: Date.now },

@@ -112,7 +112,7 @@ export function validateEnvironment(env: Env): EnvReport {
     if (v && !/^\d+(\.\d{1,8})?$/.test(v)) errors.push(`${name} must be a plain KAS amount such as 500 or 12.5.`);
   }
   if (!value(env, 'MAX_SEND_KAS_PER_DAY')) {
-    warnings.push('MAX_SEND_KAS_PER_DAY is not set. A taken over account can be drained in one go. Set a daily send limit.');
+    warnings.push('MAX_SEND_KAS_PER_DAY is not set. The pilot default of 200 KAS/day applies; set it explicitly for production.');
   }
   const merchantKeys = value(env, 'MERCHANT_API_KEYS');
   if (merchantKeys && looksLikePlaceholder(merchantKeys)) {

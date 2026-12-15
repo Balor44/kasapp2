@@ -110,7 +110,8 @@ describe('Paystack webhook', () => {
     assert.equal(store[0].transactionRef, 'KASAPP-REF-1');
     assert.equal(store[0].amountNaira, 5000);
     assert.equal(store[0].amount, 100);
-    assert.match(store[0].code, /^KASP-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+    assert.match(store[0].code, /^[0-9a-f]{64}$/); // SHA-256 hash at rest, never the plaintext code
+    assert.equal(store[0].funded, true);
   });
 
   it('is idempotent when Paystack redelivers the same event', async () => {

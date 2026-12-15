@@ -6,6 +6,7 @@ import { ledger } from "./ledger.mongo";
 import { engine } from "./ops";
 import { checkLimits, readLimits } from "./limits";
 import { TERMINAL, Operation } from "./ops/types";
+import { isMoneyOutPaused, MONEY_OUT_PAUSED_MESSAGE } from "./killSwitch";
 
 export type PaymentOutcome =
   | { status: "DONE"; op: Operation }
@@ -19,6 +20,35 @@ export async function hasOpenOperations(userId: string): Promise<boolean> {
 }
 
 /**
+ * Per-transaction + 24h money-out limits, enforced on EVERY money-out path
+ * (send, bills, voucher creation, subscriptions via bills) — not just sends.
+ * Counts payout operations already logged for this user in the last 24h.
+ * A retry of the same operation (exemptKey already logged) is not double-counted.
+ */
+export async function checkMoneyOutLimits(
+  userId: string,
+  sompi: bigint,
+  exemptKey?: string
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (exemptKey && (await OperationModel.exists({ key: exemptKey }))) return { ok: true };
+  const since = Date.now() - 24 * 3600 * 1000;
+  const recent: any[] = await OperationModel.find({
+    kind: "PAYOUT",
+    "params.refundUserId": String(userId),
+    createdAt: { $gte: since },
+    state: { $ne: "FAILED" },
+    key: /^(send|billkas|vfund):/,
+  }).select("params.amountSompi");
+  const movedToday = recent.reduce((sum, o) => sum + BigInt(o.params?.amountSompi || "0"), 0n);
+  const verdict = checkLimits(sompi, movedToday, readLimits());
+  if (!verdict.ok) {
+    const which = verdict.reason === "PER_TX" ? "per transaction" : "24 hour";
+    return { ok: false, message: `This is above your ${which} limit of ${formatKas(verdict.limitSompi)} KAS.` };
+  }
+  return { ok: true };
+}
+
+/**
  * KAS from a user's wallet to any address, exactly once per message.
  * The balance is reduced first (once), the payment runs as a logged operation, and the balance is
  * restored only if the payment is proven not to have left.
@@ -27,21 +57,9 @@ export async function sendFromUser(user: any, toAddress: string, kas: number | s
   const sompi = kasToSompi(kas);
   const key = `send:${user._id}:${currentMessageId()}`;
 
-  // Withdrawal limits cap the damage if an account is taken over. A retry of the same message is exempt.
-  const already = await engine_getExisting(key);
-  if (!already) {
-    const since = Date.now() - 24 * 3600 * 1000;
-    const recent: any[] = await OperationModel.find({
-      kind: "PAYOUT", "params.refundUserId": String(user._id), createdAt: { $gte: since }, state: { $ne: "FAILED" },
-      key: /^send:/,
-    }).select("params.amountSompi");
-    const sentToday = recent.reduce((sum, o) => sum + BigInt(o.params?.amountSompi || "0"), 0n);
-    const verdict = checkLimits(sompi, sentToday, readLimits());
-    if (!verdict.ok) {
-      const which = verdict.reason === "PER_TX" ? "per transaction" : "24 hour";
-      return { status: "REJECTED", reason: "FAILED", message: `This is above your ${which} send limit of ${formatKas(verdict.limitSompi)} KAS.` };
-    }
-  }
+  if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
+  if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
   const debit = await ledger.debit(String(user._id), sompi, `debit:${key}`);
   if (debit === "INSUFFICIENT") return { status: "REJECTED", reason: "INSUFFICIENT" };
 
@@ -68,6 +86,10 @@ export async function payBillFromUser(
   if (!operator) return { status: "REJECTED", reason: "FAILED", message: "Payments are temporarily unavailable." };
   const sompi = kasToSompi(requiredKas);
   const base = `billkas:${user._id}:${currentMessageId()}`;
+
+  if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, `${base}:pay`);
+  if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
 
   const debit = await ledger.debit(String(user._id), sompi, `debit:${base}`);
   if (debit === "INSUFFICIENT") return { status: "REJECTED", reason: "INSUFFICIENT" };
@@ -109,7 +131,3 @@ export async function freshBalanceKas(userId: string): Promise<string> {
   return u ? formatKas(userBalanceSompi(u), 4) : "0.0000";
 }
 
-
-async function engine_getExisting(key: string): Promise<boolean> {
-  return !!(await OperationModel.exists({ key }));
-}

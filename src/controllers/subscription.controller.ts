@@ -1,5 +1,9 @@
 import { SubscriptionModel, SubscriptionFrequency, SubscriptionStatus } from '../models/Subscription';
 import { calculateNextDueDate } from '../utils/date.utils';
+import { UserModel } from '../models/User';
+import { verifyPinWithLockout, pinVerdictMessage } from '../services/pinGuard';
+import { readLimits } from '../services/limits';
+import { kasToSompi, formatKas } from '../utils/sompi';
 
 
 export async function handleRecurringMenu(userPhone: string, text: string, userState: any): Promise<string> {
@@ -104,17 +108,42 @@ export async function handleRecurringMenu(userPhone: string, text: string, userS
     }
 
 
+    // Cap: a single auto-renewal may not exceed the per-transaction money-out limit.
+    const capSompi = readLimits().perTxSompi;
+    if (kasToSompi(userState.draftSub.amountKas) > capSompi) {
+      userState.step = 'INPUT_AMOUNT';
+      return `⚠️ That is above the per-transaction limit of ${formatKas(capSompi)} KAS. Enter a smaller KAS amount per renewal:`;
+    }
     userState.draftSub.frequency = freqs[input];
     userState.step = 'CONFIRM_SUB';
 
 
-    return `📋 *Please confirm your Auto-Renewal setup:*\n\n• **Service:** ${userState.draftSub.billerCategory} (${userState.draftSub.billerCode})\n• **Account/Meter:** ${userState.draftSub.accountNumber}\n• **Recurring Amount:** ${userState.draftSub.amountKas} KAS\n• **Frequency:** ${userState.draftSub.frequency}\n\nReply *YES* to activate this subscription, or *NO* to cancel.`;
+    return `📋 *Please confirm your Auto-Renewal setup:*\n\n• **Service:** ${userState.draftSub.billerCategory} (${userState.draftSub.billerCode})\n• **Account/Meter:** ${userState.draftSub.accountNumber}\n• **Recurring Amount:** ${userState.draftSub.amountKas} KAS\n• **Frequency:** ${userState.draftSub.frequency}\n\nReply with your *Transaction PIN* to activate this subscription, or *NO* to cancel.`;
   }
 
 
   // 6. CONFIRMATION
   if (userState.step === 'CONFIRM_SUB') {
-    if (input === 'YES') {
+    if (input !== 'NO') {
+      // Activation is a standing money-out instruction: PIN required (with lockout).
+      const user = await UserModel.findOne({ phone: userPhone });
+      if (!user?.pin) {
+        userState.step = 'SUB_WELCOME';
+        delete userState.draftSub;
+        return '⚠️ Set a transaction PIN first with */setpin [4-6 digits]*, then set up the auto-renewal again.';
+      }
+      const verdict = await verifyPinWithLockout(user, userPhone, text.trim());
+      if (!verdict.ok) {
+        userState.step = 'SUB_WELCOME';
+        delete userState.draftSub;
+        return pinVerdictMessage(verdict);
+      }
+      const capSompi = readLimits().perTxSompi;
+      if (kasToSompi(userState.draftSub.amountKas) > capSompi) {
+        userState.step = 'SUB_WELCOME';
+        delete userState.draftSub;
+        return `⚠️ That amount is above the per-transaction limit of ${formatKas(capSompi)} KAS. Subscription not created.`;
+      }
       const nextDueDate = calculateNextDueDate(new Date(), userState.draftSub.frequency);
      
       await SubscriptionModel.create({

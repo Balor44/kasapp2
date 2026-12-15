@@ -73,14 +73,23 @@ export const getKASPriceInNaira = async (): Promise<number> => {
 };
 
 
+/** Margin charged on naira->KAS conversions (bills, voucher purchases). */
+export const NAIRA_MARGIN = 0.05;
+
+/**
+ * KAS a user pays for a naira amount at a given KAS/NGN rate.
+ * The 5% margin is charged to the user (they pay ~5% more KAS than spot),
+ * protecting the operator against volatility between quote and settlement.
+ * (Previously this divided by rate*1.05, charging ~4.8% LESS than spot and
+ * making the operator subsidise every conversion.)
+ */
+export function kasForNaira(nairaAmount: number, rateNgnPerKas: number, margin: number = NAIRA_MARGIN): number {
+  return (nairaAmount / rateNgnPerKas) * (1 + margin);
+}
+
 export const nairaToKAS = async (nairaAmount: number): Promise<number> => {
   const rate = await getKASPriceInNaira();
- 
-  // 5% margin protects you against sudden crypto volatility between the time
-  // the user sees the price and the time the transaction settles.
-  const margin = 1.05;
- 
-  return nairaAmount / (rate * margin);
+  return kasForNaira(nairaAmount, rate);
 };
 
 

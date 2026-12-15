@@ -50,6 +50,7 @@ export interface UserState {
   smartcardNumber?: string; // For Cable Subscriptions
   availableDataPlans?: any[];
   selectedVariationCode?: string;
+  command?: string;     // money command awaiting PIN confirmation
 }
 
 

@@ -6,6 +6,8 @@ import { normalizeVoucherCode } from '../utils/voucherCode';
 import { kasToSompi } from '../utils/sompi';
 import { log } from '../utils/logger';
 import { engine } from '../services/ops';
+import { voucherCodeLookup, FUNDED_VOUCHER } from '../utils/security';
+import { isMoneyOutPaused } from '../services/killSwitch';
 
 function respond(res: Response, state: string, extra: Record<string, unknown>) {
   if (state === 'CONFIRMED') return res.status(200).json({ success: true, status: 'PAID', message: 'Payment successfully processed', ...extra });
@@ -29,15 +31,16 @@ export const redeemMerchantVoucher = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Missing code or merchantAddress in payload' });
     }
     const cleanCode = normalizeVoucherCode(code);
+    if (await isMoneyOutPaused()) return res.status(503).json({ success: false, error: 'Payments are temporarily paused. Retry shortly.' });
     const address = String(merchantAddress).trim();
 
     // Repeat call for a voucher this merchant already claimed: report the existing operation.
-    const existing: any = await RechargeCardModel.findOne({ code: cleanCode, claimState: 'MERCHANT' });
+    const existing: any = await RechargeCardModel.findOne({ ...voucherCodeLookup(cleanCode), claimState: 'MERCHANT' });
     if (existing) {
       if (existing.merchantName !== merchant || existing.merchantAddress !== address) {
         return res.status(404).json({ success: false, error: 'Invalid or already redeemed voucher code' });
       }
-      const op = await engine.execute(`mredeem:${cleanCode}:${new Date(existing.usedAt).getTime()}`, 'PAYOUT', {
+      const op = await engine.execute(`mredeem:${existing.code}:${new Date(existing.usedAt).getTime()}`, 'PAYOUT', {
         fromWallet: 'operator', fromAddress: process.env.OPERATOR_WALLET_ADDRESS || '', toAddress: address,
         amountSompi: kasToSompi(existing.amount).toString(),
       });
@@ -49,7 +52,7 @@ export const redeemMerchantVoucher = async (req: Request, res: Response) => {
       return respond(res, op.state, { amount: existing.amount, txId: op.txids[op.txids.length - 1] });
     }
 
-    const voucher: any = await RechargeCardModel.findOne({ code: cleanCode, used: false });
+    const voucher: any = await RechargeCardModel.findOne({ ...voucherCodeLookup(cleanCode), used: false, ...FUNDED_VOUCHER });
     if (!voucher) return res.status(404).json({ success: false, error: 'Invalid or already redeemed voucher code' });
     if (!voucher.vaultAddress) return res.status(500).json({ success: false, error: 'Vault address missing on this voucher' });
 
@@ -59,13 +62,13 @@ export const redeemMerchantVoucher = async (req: Request, res: Response) => {
 
     // Atomic claim: only one request can win, and it records who and where.
     const claimed: any = await RechargeCardModel.findOneAndUpdate(
-      { code: cleanCode, used: false },
+      { ...voucherCodeLookup(cleanCode), used: false, ...FUNDED_VOUCHER },
       { $set: { used: true, usedBy: `merchant:${merchant}`, usedAt: new Date(), claimState: 'MERCHANT', merchantName: merchant, merchantAddress: address } },
       { new: true }
     );
     if (!claimed) return res.status(404).json({ success: false, error: 'Invalid or already redeemed voucher code' });
 
-    const op = await engine.execute(`mredeem:${cleanCode}:${new Date(claimed.usedAt).getTime()}`, 'PAYOUT', {
+    const op = await engine.execute(`mredeem:${claimed.code}:${new Date(claimed.usedAt).getTime()}`, 'PAYOUT', {
       fromWallet: 'operator', fromAddress: process.env.OPERATOR_WALLET_ADDRESS || '', toAddress: address,
       amountSompi: kasToSompi(claimed.amount).toString(),
     });

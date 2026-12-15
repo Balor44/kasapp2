@@ -2,9 +2,12 @@
  * Minimal structured logger. Writes one JSON line per event so logs can be searched by opId,
  * and removes anything that looks like a secret before writing.
  */
-const SECRET_KEYS = /mnemonic|seed|secret|password|(^|[_-])pin|pin($|[_-])|[a-z]Pin|token|authorization|api[-_]?key|private/i;
+const SECRET_KEYS = /mnemonic|seed|secret|password|(^|[_-])pin|pin($|[_-])|[a-z]Pin|token|authorization|api[-_]?key|private|voucher|(^|[_-])code($|[_-])/i;
+
+const VOUCHER_CODE_RE = /KASP-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}/gi;
 
 function redact(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return value.replace(VOUCHER_CODE_RE, 'KASP-[redacted]');
   if (value === null || typeof value !== 'object') return value;
   if (depth > 4) return '[depth]';
   if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
