@@ -21,6 +21,7 @@ import { MerchantService } from '../services/merchant.service';
 import { sendWhatsAppImage } from '../services/whatsappMedia';
 import { verifyPinWithLockout, pinVerdictMessage, moneyCommandAllowed } from '../services/pinGuard';
 import { confirmationSummary } from '../services/pilot.service';
+import { whatsappMenu, WHATSAPP_MENU_ACTIONS, naturalAlias, helpText } from '../utils/menu';
 
 const router = Router();
 
@@ -36,6 +37,11 @@ async function sendPaymentRequest(merchant: any, phone: string, amountNaira: num
   }
   const png = await MerchantService.buildQrPng(created.link);
   await sendWhatsAppImage(phone, png, created.caption);
+}
+
+async function sendWhatsAppMenu(phone: string, menu: 'main' | 'bills' | 'vouchers' | 'more', role?: string, intro?: string) {
+  const titles = { main: '⚡ *Kasapp Menu* ⚡\nTap an option below. You can also just type what you want, like *balance* or *history*.', bills: '📱 *Bills*\nTap a bill, or type it in full, like `airtime MTN 08012345678 1000`.', vouchers: '🎟️ *Vouchers*\nTap an option below.', more: '✨ *More features*\nTap an option below.' };
+  await WhatsAppService.sendInteractiveList(phone, intro || titles[menu], 'Open Menu ☰', whatsappMenu(menu, role));
 }
 
 // =========================================================================
@@ -139,21 +145,18 @@ router.post(
           if (message.type === 'interactive') {
             const buttonId = message.interactive.button_reply?.id || message.interactive.list_reply?.id;
             let command = '';
-            if (buttonId === 'menu_wallet') command = '/balance';
-            if (buttonId === 'menu_send') command = '/help send';
-            if (buttonId === 'menu_bills') command = '/help bills';
-            if (buttonId === 'menu_deposit') command = 'What is my wallet address';
-            if (buttonId === 'menu_phrase') command = 'What is my secret phrase';
-            if (buttonId === 'menu_airtime') command = 'Buy airtime';
-            if (buttonId === 'menu_data') command = 'Buy data';
-            if (buttonId === 'menu_electricity') command = 'Pay electricity';
-            if (buttonId === 'menu_tv') command = 'Pay tv';
-            // NEW (merchant route)
             if (buttonId === 'role_user') command = 'role:user';
-            if (buttonId === 'role_merchant') command = 'role:merchant';
-            if (buttonId === 'menu_charge') command = 'charge';
-            if (buttonId === 'menu_switch_role') command = '/switchrole';
-            if (buttonId === 'menu_settings') command = '/settings';
+            else if (buttonId === 'role_merchant') command = 'role:merchant';
+            else {
+              const action = buttonId ? WHATSAPP_MENU_ACTIONS[buttonId] : undefined;
+              if (action?.kind === 'submenu') {
+                const menuUser = await UserModel.findOne({ phone: { $in: [senderPhone, rawSenderPhone] } });
+                await sendWhatsAppMenu(senderPhone, action.menu, menuUser?.role);
+                continue;
+              }
+              if (action?.kind === 'prompt') { await WhatsAppService.sendMessage(senderPhone, action.text); continue; }
+              if (action?.kind === 'command') command = action.command;
+            }
 
             if (command) {
               message.type = 'text';
@@ -472,7 +475,8 @@ router.post(
                     await clearUserState(senderPhone);
                     await WhatsAppService.sendInteractiveButtons(senderPhone, beautifulReceipt, [
                       { id: 'menu_wallet', title: '🔐 Check Balance' },
-                      { id: 'menu_send', title: '💸 Send Again' }
+                      { id: 'menu_send', title: '💸 Send Again' },
+                      { id: 'menu_main', title: '☰ Menu' }
                     ]);
 
                     // Receiver Notification
@@ -583,6 +587,39 @@ router.post(
               const directResponse = await ChatbotService.processIncomingMessage(senderPhone, textBody);
               await WhatsAppService.sendMessage(senderPhone, directResponse);
               continue;
+            }
+
+            // Plain-words aliases and menu: no slash commands needed on WhatsApp.
+            {
+              const alias = naturalAlias(textBody);
+              const topicMatch = textBody.toLowerCase().match(/^(?:help|menu)\s+(send|bills|vouchers?|wallet|merchant|settings|more)$/);
+              if (topicMatch) { await WhatsAppService.sendMessage(senderPhone, helpText(topicMatch[1])); continue; }
+              if (alias?.kind === 'submenu') { await sendWhatsAppMenu(senderPhone, alias.menu, user.role); continue; }
+              if (alias?.kind === 'prompt') { await WhatsAppService.sendMessage(senderPhone, alias.text); continue; }
+              if (alias?.kind === 'command') {
+                if (alias.command === '/help') {
+                  await WhatsAppService.sendMessage(senderPhone, helpText('main'));
+                  await sendWhatsAppMenu(senderPhone, 'main', user.role);
+                  continue;
+                }
+                if (alias.command === '/receive' && user.walletAddress) {
+                  try {
+                    const QRCode = (await import('qrcode')).default;
+                    const png = await QRCode.toBuffer(user.walletAddress, { type: 'png', width: 600, margin: 2 });
+                    await sendWhatsAppImage(senderPhone, png, `📥 Receive KAS\n${user.walletAddress}\nOnly send native KAS. Deposits notify you here.`);
+                  } catch { await WhatsAppService.sendMessage(senderPhone, await ChatbotService.processIncomingMessage(senderPhone, '/receive')); }
+                  continue;
+                }
+                const aliasReply = await ChatbotService.processIncomingMessage(senderPhone, alias.command);
+                await WhatsAppService.sendMessage(senderPhone, aliasReply);
+                continue;
+              }
+              // Deterministic forms the core understands (status/again/setpin/redeem/send/bills with details)
+              if (/^(status\s+\S+|again\s+\d+\s+[\d.]+|setpin\s+\d{4,6}(\s+\d{4,6})?)$/i.test(textBody)) {
+                const reply = await ChatbotService.processIncomingMessage(senderPhone, textBody);
+                await WhatsAppService.sendMessage(senderPhone, reply);
+                continue;
+              }
             }
 
             // ===============================================================
@@ -772,50 +809,7 @@ router.post(
             if (parsed.intent === 'CHAT') {
               await WhatsAppService.sendMessage(senderPhone, reply);
             } else {
-              const menuSections = [
-                {
-                  title: 'Wallet & Transfers',
-                  rows: [
-                    { id: 'menu_wallet', title: '🔐 Check Balance', description: 'View available KAS' },
-                    { id: 'menu_deposit', title: '📥 Deposit KAS', description: 'Get your wallet address' },
-                    { id: 'menu_send', title: '💸 Send KAS', description: 'Transfer to phone or address' }
-                  ]
-                },
-                {
-                  title: 'Utility Bills',
-                  rows: [
-                    { id: 'menu_airtime', title: '📱 Buy Airtime' },
-                    { id: 'menu_data', title: '🌐 Buy Data' },
-                    { id: 'menu_electricity', title: '💡 Pay Electricity' },
-                    { id: 'menu_tv', title: '📺 Cable TV' }
-                  ]
-                },
-                {
-                  title: 'Security',
-                  rows: [{ id: 'menu_phrase', title: '🔑 Secret Phrase', description: 'View your recovery seed' }]
-                },
-                {
-                  title: 'Settings',
-                  rows: [
-                    {
-                      id: 'menu_switch_role',
-                      title: user.role === 'merchant' ? '👤 Switch to User' : '🏪 Switch to Merchant',
-                      description: 'Same wallet, balance and PIN'
-                    },
-                    { id: 'menu_settings', title: '⚙️ Settings', description: 'Account type and PIN' }
-                  ]
-                },
-                // NEW: merchants get a "Request Payment" row
-                ...(user.role === 'merchant'
-                  ? [
-                      {
-                        title: 'Merchant',
-                        rows: [{ id: 'menu_charge', title: '🏪 Request Payment', description: 'Show a QR for the buyer' }]
-                      }
-                    ]
-                  : [])
-              ];
-              await WhatsAppService.sendInteractiveList(senderPhone, reply, 'Open Menu ☰', menuSections);
+              await sendWhatsAppMenu(senderPhone, 'main', user.role, reply);
             }
           }
         }

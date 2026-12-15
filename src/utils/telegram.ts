@@ -88,6 +88,14 @@ export function callbackToCommand(data: string | undefined): string | null {
     case 'menu:settings': return '/settings';
     case 'menu:history': return '/history';
     case 'menu:receive': return '/receive';
+    case 'menu:vouchers': return '/help vouchers';
+    case 'menu:recipients': return '/recipients';
+    case 'menu:checklist': return '/checklist';
+    case 'menu:referral': return '/referral';
+    case 'menu:sales': return '/sales';
+    case 'menu:charge': return 'charge';
+    case 'menu:subscriptions': return 'subscriptions';
+    case 'menu:support': return '/support';
     default: return null;
   }
 }
