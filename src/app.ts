@@ -38,6 +38,7 @@ import whatsappRoutes from './routes/whatsapp.routes';
 import telegramRoutes from './routes/telegram.routes';
 import paymentRoutes from './routes/payment.routes';
 import merchantRoutes from './routes/merchant.routes';
+import supportRoutes from './routes/support.routes';
 import { redeemMerchantVoucher } from './controllers/merchant.controller';
 import { requireAdminKey } from './middleware/auth.middleware';
 import { parseAllowedOrigins } from './utils/corsOrigins';
@@ -78,6 +79,8 @@ app.use(
 // PUBLIC API ROUTES (Frontend accessible)
 // ==========================================================================
 app.use('/api', waitlistRoutes);
+// Website support chat: public, read only, rate limited, CORS restricted to mykasapp.com.
+app.use('/api/support', supportRoutes);
 app.use('/api', paymentRoutes);
 // Telegram webhook: authenticated by Telegram's secret-token header inside the route,
 // and fails closed (503) until TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET are set.
