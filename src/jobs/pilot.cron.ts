@@ -6,6 +6,7 @@ import { userBalanceSompi, formatBalance } from '../utils/balance';
 import { hasOpenOperations } from '../services/payments';
 import { notifyUser, notifyAdmin, digestText, depositMessage, track } from '../services/pilot.service';
 import { raiseAlert } from '../services/alert.service';
+import { checkProbeSignals } from '../services/probe.service';
 
 /** 3. External deposit watcher: credits chain>ledger once and notifies WA+TG. Batched/rotating. */
 export async function scanDeposits(limit = Number(process.env.DEPOSIT_WATCH_BATCH || 50)): Promise<number> {
@@ -50,6 +51,8 @@ export function initPilotJobs(): void {
   const mins = Math.max(1, Number(process.env.DEPOSIT_WATCH_INTERVAL_MINUTES || 5));
   setInterval(() => { void scanDeposits().catch(() => undefined); }, mins * 60_000).unref();
   setInterval(() => { void alertStuckOperations().catch(() => undefined); }, 3600_000).unref();
+  const probeHours = Math.max(1, Number(process.env.PROBE_CHECK_HOURS || 6));
+  setInterval(() => { void checkProbeSignals().catch(() => undefined); }, probeHours * 3600_000).unref();
   // 5+10. Daily digest 07:00 Africa/Lagos (server TZ permitting; cron timezone set explicitly).
   cron.schedule(process.env.ADMIN_DIGEST_CRON || '0 7 * * *', async () => {
     try { await notifyAdmin(await digestText()); } catch { /* logged by caller paths */ }
