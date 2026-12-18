@@ -96,7 +96,7 @@ Known limits, so nobody is surprised:
 *   The database ledger is the spendable balance. Chain reads only ever credit external deposits; they never overwrite the ledger, so funds committed to a bill or voucher cannot reappear. Use WhatsApp redemption, which pays on chain.
 *   One operator hot wallet pays everything. Set `OPERATOR_MIN_RESERVE_KAS`, keep only a few days of float in it, and move the rest with `/admin sweep` to a cold wallet whose seed is never on the server (`COLD_WALLET_ADDRESS`).
 *   Seeds are encrypted with one `ENCRYPTION_KEY`. Anyone with the database and that key can spend user funds. This is a custodial design.
-*   Money-out limits are always on: `MAX_SEND_KAS_PER_TX` / `MAX_SEND_KAS_PER_DAY` default to 100 / 200 KAS (pilot caps) and apply to sends, bills, voucher creation and subscriptions.
+*   Money-out limits are always on and apply to sends, bills, voucher creation and subscriptions. Established accounts default to 10,000 KAS per transaction / 25,000 KAS per day (`MAX_SEND_KAS_PER_TX` / `MAX_SEND_KAS_PER_DAY`). New accounts default to 2,500 KAS per transaction / 5,000 KAS per day for the first 72 hours (`NEW_ACCOUNT_MAX_KAS_PER_TX` / `NEW_ACCOUNT_MAX_KAS_PER_DAY` / `NEW_ACCOUNT_WINDOW_HOURS`), then established limits apply automatically. Env values win over code defaults, so update any old production values when changing caps.
 *   Test on testnet with crash injection (kill the server right after a send, and while a provider call is in flight) before using real money.
 *   Report vulnerabilities privately by opening a security advisory on GitHub rather than a public issue.
 

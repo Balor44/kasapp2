@@ -8,6 +8,7 @@ import { ledger } from '../services/ledger.mongo';
 import { engine } from '../services/ops';
 import { isMoneyOutPaused } from '../services/killSwitch';
 import { checkMoneyOutLimits } from '../services/payments';
+import { isFrozen, FROZEN_MESSAGE } from '../utils/freeze';
 
 type Kind = 'airtime' | 'electricity' | 'water' | 'cable';
 
@@ -37,10 +38,11 @@ async function handleBillPayment(req: Request, res: Response, kind: Kind, target
     const user = await UserModel.findOne({ phone });
     if (!user) { res.status(404).json({ error: 'User not found' }); return; }
 
+    if (isFrozen(user)) { res.status(403).json({ error: FROZEN_MESSAGE }); return; }
     if (await isMoneyOutPaused()) { res.status(503).json({ error: 'Payments are temporarily paused.' }); return; }
     const opKey = `bill:${user._id}:${idem}`;
     const requiredSompi = kasToSompi(await nairaToKAS(naira));
-    const limits = await checkMoneyOutLimits(String(user._id), requiredSompi, opKey);
+    const limits = await checkMoneyOutLimits(String(user._id), requiredSompi, opKey, user);
     if (!limits.ok) { res.status(400).json({ error: limits.message }); return; }
 
     const debit = await ledger.debit(String(user._id), requiredSompi, `debit:${opKey}`);

@@ -158,7 +158,7 @@ export async function createVoucher(user: any, amountKas: number | string): Prom
   if (await isMoneyOutPaused()) return { status: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
   if (isFrozen(user)) return { status: "FAILED", message: FROZEN_MESSAGE };
   const key = `vfund:${user._id}:${currentMessageId()}`;
-  const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, key, user);
   if (!limits.ok) return { status: "FAILED", message: limits.message };
   const debit = await ledger.debit(String(user._id), sompi, `debit:${key}`);
   if (debit === "INSUFFICIENT") return { status: "INSUFFICIENT" };
