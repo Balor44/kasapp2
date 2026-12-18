@@ -10,6 +10,7 @@ import { isMoneyOutPaused, setMoneyOutPaused } from './killSwitch';
 import { digestText, funnelCounts, funnelText } from './pilot.service';
 import { logAdminAction } from './adminAudit';
 import { ADMIN_PIN_REQUIRED_MESSAGE } from '../utils/adminCommands';
+import { normalizePhone } from '../utils/phone';
 export { adminCommandNeedsPin } from '../utils/adminCommands';
 
 
@@ -124,6 +125,23 @@ export const AdminService = {
       return `⚙️ Money-out: *${(await isMoneyOutPaused()) ? 'PAUSED ⏸️' : 'active ▶️'}*`;
     }
 
-    return `⚙️ *Admin Commands:*\n• /admin stats | digest | analytics\n• /admin pause | resume | status\n• /admin withdraw [address] [amount] (PIN required)\n• /admin sweep [amount] (PIN required)`;
+    // --- /admin freeze|unfreeze [phone] [reason] : per-user money-out block ---
+    if (command === 'freeze' || command === 'unfreeze') {
+      const target = normalizePhone(parts[2] || '');
+      if (!parts[2] || !target) return `Usage: /admin ${command} [phone]${command === 'freeze' ? ' [reason]' : ''}`;
+      const targetUser: any = await UserModel.findOne({ phone: target });
+      if (!targetUser) return `❌ No Kasapp user found for ${target}.`;
+      if (command === 'freeze') {
+        const reason = parts.slice(3).join(' ').slice(0, 200) || 'security review';
+        await UserModel.updateOne({ _id: targetUser._id }, { $set: { frozenAt: new Date(), frozenReason: reason, frozenBy: phone } });
+        await logAdminAction(phone, 'admin.freeze', { reason }, target);
+        return `🧊 *Frozen:* ${target}\nReason: ${reason}\nMoney-out blocked; deposits and balance still work. /admin unfreeze ${target} to lift.`;
+      }
+      await UserModel.updateOne({ _id: targetUser._id }, { $unset: { frozenAt: '', frozenReason: '', frozenBy: '' } });
+      await logAdminAction(phone, 'admin.unfreeze', {}, target);
+      return `✅ *Unfrozen:* ${target}. Money-out works again.`;
+    }
+
+    return `⚙️ *Admin Commands:*\n• /admin stats | digest | analytics\n• /admin pause | resume | status\n• /admin withdraw [address] [amount] (PIN required)\n• /admin sweep [amount] (PIN required)\n• /admin freeze [phone] [reason] | unfreeze [phone]`;
   }
 };

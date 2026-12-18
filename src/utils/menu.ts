@@ -177,7 +177,7 @@ export function helpText(topic = 'main'): string {
     case 'vouchers':
       return `🎟️ *Vouchers*\n\nRedeem a code:\n\`redeem KASP-XXXX-XXXX-XXXX-XXXX\`\n\nCreate a gift voucher from your balance:\n\`voucher 500\`\n\nAnyone with the code can redeem it into their Kasapp wallet.`;
     case 'wallet':
-      return `💰 *Your wallet*\n\n*balance* — balance and address\n*receive* — address and QR code for deposits\n*history* — last 10 transactions\n*recent people* — send again fast\n*my checklist* — finish setup\n\n🔒 Set or change PIN:\n\`setpin 4921\` (new) — on Telegram \`/setpin 4921\`\n\n🔑 *secret phrase* — back up your recovery words (PIN required). Never share them.`;
+      return `💰 *Your wallet*\n\n*balance* — balance and address\n*receive* — address and QR code for deposits\n*history* — last 10 transactions\n*recent people* — send again fast\n*my checklist* — finish setup\n\n🔒 Set or change PIN:\n\`setpin 4921\` (new) — on Telegram \`/setpin 4921\`\n\n🧊 Frozen for a security review? Deposits still arrive, sending pauses. Reply *support*.\n\n🔑 *secret phrase* — back up your recovery words (PIN required). Never share them.`;
     case 'merchant':
     case 'settings':
       return `🏪 *Merchant and settings*\n\n*settings* — your account type\n*switch role* — user or merchant, same wallet and PIN\n*become merchant* / *become user*\n\nMerchants:\n\`charge 5000\` — payment QR for a buyer\n*sales* — your sales history and totals\n\nBuyers pay by scanning the QR or sending the payment code.`;
