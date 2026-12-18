@@ -158,6 +158,7 @@ export async function digestText(){
   const tvl=users.reduce((s:any,u:any)=>s+userBalanceSompi(u),0n);
   let operator='not configured';const opAddr=(process.env.OPERATOR_WALLET_ADDRESS||'').trim();
   if(opAddr){try{const {KaspaService}=await import('../wallet/kaspa.service');operator=`${formatKas(await KaspaService.getBalanceSompi(opAddr))} KAS`;}catch{operator='unreachable';}}
-  return `🌅 *Kasapp daily digest*\n\n${funnelText(f)}\n\nLast 24h operations: *${ops}* (failed ${failed})\nStuck over 1h: *${stuck}*\nUser balances total: *${formatKas(tvl)} KAS*\nOperator float: *${operator}*`;
+  const { probeDigestText } = await import('./probe.service');
+  return `🌅 *Kasapp daily digest*\n\n${funnelText(f)}\n\nLast 24h operations: *${ops}* (failed ${failed})\nStuck over 1h: *${stuck}*\nUser balances total: *${formatKas(tvl)} KAS*\nOperator float: *${operator}*\n\n${await probeDigestText()}`;
 }
 export function depositMessage(amountSompi:bigint,balanceText:string){return `🎉 *Deposit received*\n\n• Amount: *+${formatKas(amountSompi)} KAS*\n• New balance: *${balanceText} KAS*\n\nType */history* to see it.`;}
