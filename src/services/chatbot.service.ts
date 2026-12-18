@@ -19,7 +19,7 @@ import { redeemOnChain, createVoucher } from './vouchers';
 import { provisionUser } from './user.service';
 import { verifyPinWithLockout, pinVerdictMessage, moneyCommandAllowed } from './pinGuard';
 import { isWeakPin, isMoneyCommand } from '../utils/security';
-import { AdminService } from './admin.service';
+import { AdminService, adminCommandNeedsPin } from './admin.service';
 import { acquireLock, releaseLock } from '../utils/lock';
 import { redisClient } from './userState.service';
 import { createLinkCode } from './telegramLink.service';
@@ -190,9 +190,33 @@ export const ChatbotService = {
       }
     }
 
+    // Admin money movement awaiting PIN: same lockout as user money commands.
+    // The PIN itself is never stored or logged; only the pending command is.
+    if (userState.step === 'AWAITING_ADMIN_PIN' && (userState as any).pendingAdminCommand) {
+      const pending = (userState as any).pendingAdminCommand as string;
+      userState.step = '';
+      delete (userState as any).pendingAdminCommand;
+      await saveUserState(senderPhone, userState);
+      if (!AdminService.isAdmin(senderPhone)) return "Sorry, I didn't quite catch that. Type *help* to see everything I can do.";
+      if (msg === 'cancel') return '🚫 Admin action cancelled. Nothing moved.';
+      if (!user) return "You'll need a wallet first — just say Hi and I'll get you set up.";
+      const verdict = await verifyPinWithLockout(user, senderPhone, rawMsg);
+      if (!verdict.ok) return pinVerdictMessage(verdict);
+      return await AdminService.processCommand(senderPhone, pending, { pinVerified: true });
+    }
+
     // Admin commands (pause/resume/sweep/stats), admin phone only.
+    // Withdraw/sweep additionally require the admin's PIN (phone alone is not enough).
     if (msg.startsWith('/admin')) {
       if (!AdminService.isAdmin(senderPhone)) return "Sorry, I didn't quite catch that. Type *help* to see everything I can do.";
+      if (adminCommandNeedsPin(rawMsg)) {
+        if (!user?.pin) return '⚠️ *Security PIN Required*\n\nSet a Kasapp PIN first (reply with "Set my PIN"), then retry. Admin money movement is blocked without one.';
+        userState.step = 'AWAITING_ADMIN_PIN';
+        (userState as any).pendingAdminCommand = rawMsg;
+        await saveUserState(senderPhone, userState);
+        const what = rawMsg.trim().split(/\s+/)[1]?.toLowerCase();
+        return `🔒 *Confirm admin ${what}*\n\nReply with your Kasapp PIN to confirm, or *cancel*. Nothing moves until the PIN checks out.`;
+      }
       return await AdminService.processCommand(senderPhone, rawMsg);
     }
 

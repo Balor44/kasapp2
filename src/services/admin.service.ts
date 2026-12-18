@@ -8,6 +8,10 @@ import { engine } from './ops';
 import { runWithMessage } from '../utils/requestContext';
 import { isMoneyOutPaused, setMoneyOutPaused } from './killSwitch';
 import { digestText, funnelCounts, funnelText } from './pilot.service';
+import { logAdminAction } from './adminAudit';
+import { ADMIN_PIN_REQUIRED_MESSAGE } from '../utils/adminCommands';
+export { adminCommandNeedsPin } from '../utils/adminCommands';
+
 
 
 // Set this in your Railway Environment Variables to your personal E.164 number (e.g., +234...)
@@ -21,7 +25,7 @@ export const AdminService = {
   },
 
 
-  processCommand: async (phone: string, text: string): Promise<string> => {
+  processCommand: async (phone: string, text: string, opts: { pinVerified?: boolean } = {}): Promise<string> => {
     const parts = text.trim().split(' ');
     const command = parts[1]?.toLowerCase();
 
@@ -53,6 +57,7 @@ export const AdminService = {
     if (command === 'analytics' || command === 'funnel') return funnelText(await funnelCounts());
     // --- /admin withdraw [cold_wallet_address] [amount] ---
     if (command === 'withdraw') {
+      if (!opts.pinVerified) return ADMIN_PIN_REQUIRED_MESSAGE;
       const targetAddress = parts[2];
       let amountSompi: bigint;
       try { amountSompi = kasToSompi(parts[3]); } catch { return `Usage: /admin withdraw [kaspa_address] [amount]`; }
@@ -65,6 +70,7 @@ export const AdminService = {
 
       // Logged payout: restores the balance only if the transfer is proven not to have left.
       const outcome = await sendFromUser(adminUser, targetAddress, formatKas(amountSompi, 8));
+      await logAdminAction(phone, 'admin.withdraw', { toAddress: targetAddress, amountSompi: amountSompi.toString(), status: outcome.status });
       if (outcome.status === 'REJECTED') return `❌ *Withdrawal Failed:* ${outcome.message || outcome.reason}`;
       if (outcome.status === 'PENDING') return `⏳ Withdrawal submitted and being confirmed. It will not be sent twice.`;
 
@@ -80,6 +86,7 @@ export const AdminService = {
 
     // --- /admin sweep [amount] : move operator hot wallet funds above the reserve to cold storage ---
     if (command === 'sweep') {
+      if (!opts.pinVerified) return ADMIN_PIN_REQUIRED_MESSAGE;
       const cold = (process.env.COLD_WALLET_ADDRESS || '').trim();
       const operator = (process.env.OPERATOR_WALLET_ADDRESS || '').trim();
       if (!cold || !operator) return '❌ COLD_WALLET_ADDRESS or OPERATOR_WALLET_ADDRESS is not configured.';
@@ -95,6 +102,7 @@ export const AdminService = {
       const op = await engine.execute(key, 'PAYOUT', {
         fromWallet: 'operator', fromAddress: operator, toAddress: cold, amountSompi: amountSompi.toString(),
       });
+      await logAdminAction(phone, 'admin.sweep', { toAddress: cold, amountSompi: amountSompi.toString(), state: op.state });
       return op.state === 'CONFIRMED'
         ? `✅ Swept ${formatKas(amountSompi)} KAS to cold storage.\nTXID: \`${op.txids[op.txids.length - 1]}\``
         : op.state === 'FAILED' ? `❌ Sweep failed: ${op.lastError}` : `⏳ Sweep submitted (${op.state}). Check again shortly.`;
@@ -104,16 +112,18 @@ export const AdminService = {
     // --- /admin pause | resume | status : kill switch for all money-out paths ---
     if (command === 'pause') {
       await setMoneyOutPaused(true);
+      await logAdminAction(phone, 'admin.pause', {});
       return '⏸️ *Money-out paused.* Sends, bills, voucher create/redeem, merchant redeem and subscription billing are blocked. Balances and inbound credits still work. /admin resume to lift.';
     }
     if (command === 'resume') {
       await setMoneyOutPaused(false);
+      await logAdminAction(phone, 'admin.resume', {});
       return '▶️ *Money-out resumed.*' + (process.env.MONEY_OUT_PAUSED ? '\n⚠️ MONEY_OUT_PAUSED is still set in the environment, so payments remain paused until it is removed and the service restarts.' : '');
     }
     if (command === 'status') {
       return `⚙️ Money-out: *${(await isMoneyOutPaused()) ? 'PAUSED ⏸️' : 'active ▶️'}*`;
     }
 
-    return `⚙️ *Admin Commands:*\n• /admin stats | digest | analytics\n• /admin pause | resume | status\n• /admin withdraw [address] [amount]\n• /admin sweep [amount]`;
+    return `⚙️ *Admin Commands:*\n• /admin stats | digest | analytics\n• /admin pause | resume | status\n• /admin withdraw [address] [amount] (PIN required)\n• /admin sweep [amount] (PIN required)`;
   }
 };
