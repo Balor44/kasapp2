@@ -53,6 +53,8 @@ export interface UserState {
   command?: string;     // money command awaiting PIN confirmation
   // Telegram adapter: money-out command held while awaiting PIN confirmation.
   pendingCommand?: string;
+  // Admin withdraw/sweep held while awaiting the admin's PIN (command only, never the PIN).
+  pendingAdminCommand?: string;
   // Role toggle: target role awaiting YES/NO confirmation.
   pendingRole?: 'user' | 'merchant';
   // Address shown at PIN confirmation for a .k/.kas name; re-checked before signing.

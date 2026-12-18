@@ -175,7 +175,7 @@ router.post(
 
             // Security Logging (Redact PINs)
             if (
-              userState.step === 'AWAITING_PIN' || userState.step === 'AWAITING_NEW_PIN' || userState.step === 'AWAITING_EXPORT_PIN' || userState.step === 'CONFIRM_SUB' ||
+              userState.step === 'AWAITING_PIN' || userState.step === 'AWAITING_ADMIN_PIN' || userState.step === 'AWAITING_NEW_PIN' || userState.step === 'AWAITING_EXPORT_PIN' || userState.step === 'CONFIRM_SUB' ||
               /^\/(setpin|redeem)\b/i.test(textBody) || /^redeem\b/i.test(textBody)
             ) {
               console.log(`[Received Text] ${senderPhone}: "***REDACTED***"`);
@@ -307,6 +307,12 @@ router.post(
               continue;
             }
             if ((userState as any).step === 'AWAITING_SUPPORT') {
+              const result = await ChatbotService.processIncomingMessage(senderPhone, textBody);
+              await WhatsAppService.sendMessage(senderPhone, result);
+              continue;
+            }
+            // Admin PIN confirmation is owned by the shared core (PIN never logged above).
+            if ((userState as any).step === 'AWAITING_ADMIN_PIN') {
               const result = await ChatbotService.processIncomingMessage(senderPhone, textBody);
               await WhatsAppService.sendMessage(senderPhone, result);
               continue;

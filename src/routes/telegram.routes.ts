@@ -316,7 +316,7 @@ async function handleUpdate(incoming: TelegramIncoming): Promise<void> {
     await sendTelegramMessage(incoming.chatId, 'Session expired. Please send the command again.');
     return;
   }
-  if (state.step === 'AWAITING_PIN') {
+  if (state.step === 'AWAITING_PIN' || state.step === 'AWAITING_ADMIN_PIN') {
     const reply = await ChatbotService.processIncomingMessage(user.phone, text);
     await sendTelegramMessage(incoming.chatId, reply, { replyMarkup: TELEGRAM_MENU_MARKUP });
     return;
