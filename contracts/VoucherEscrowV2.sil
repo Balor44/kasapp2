@@ -1,0 +1,68 @@
+pragma silverscript ^0.1.0;
+
+// VoucherEscrowV2 — recipient-bound voucher escrow covenant.
+//
+// The existing Argent artifact (contracts/VoucherEscrow.ag) only checks
+// sha256(secret_code) == secret_hash. It binds NOTHING else: whoever reveals
+// the secret first can send the escrowed amount to any address, in any
+// split. On a public mempool that is front-runnable, and the amount and
+// expiry live only in server state.
+//
+// This covenant binds all four terms in consensus:
+//   recipient  output[0] must pay the pinned recipient pubkey, exactly.
+//   amount     the UTXO value IS the amount; output must be value - fee,
+//              fee bounded by maxFeeSompi, exactly one input/output.
+//   secret     sha256(secret) == secretHash (same hash as the .ag artifact,
+//              so existing voucher-code generation keeps working).
+//   expiry     after `expiry`, the refund key can reclaim to the pinned
+//              refund address. Before expiry it cannot.
+//
+// Because the destination is pinned, revealing the secret in the mempool is
+// harmless: a front-runner can only pay the intended recipient sooner.
+// No recipient signature is needed for the same reason.
+//
+// Bearer vouchers (recipient unknown at issuance, e.g. "send to a friend by
+// phone number") must NOT be funded into this covenant until the recipient
+// is known and bound. Fund the escrow at claim time, when the recipient
+// address is fixed, or keep the pre-claim leg in the existing app-level
+// ledger. A secret-only covenant with a free destination is never safe.
+//
+// Expiry note (HTLC semantics): `tx.time` is the transaction locktime, which
+// proves "not before expiry" for the refund path. The redeem path has no
+// time check — a locktime cannot prove "before expiry", because a spender
+// can set locktime to 0 and broadcast late. After expiry both paths are
+// valid and the first to confirm wins. Set expiry with that race in mind
+// (refund promptly at expiry; do not treat expiry as a hard redeem cutoff).
+//
+// STATUS: prototype, testnet-10 only, unaudited. See OperatorVault.sil.
+
+contract VoucherEscrowV2(
+    pubkey recipientPk,
+    pubkey refundPk,
+    byte[32] secretHash,
+    temporal expiry,
+    int maxFeeSompi
+) {
+    entry redeem(byte[] secret, int fee) {
+        require(sha256(secret) == secretHash);
+        require(fee > 0);
+        require(fee <= maxFeeSompi);
+        require(tx.inputs.length == 1);
+        require(tx.outputs.length == 1);
+        byte[36] recipientLock = new ScriptPubKeyP2PK(recipientPk);
+        require(tx.outputs[0].scriptPubKey == byte[](recipientLock));
+        require(tx.outputs[0].value == tx.inputs[this.activeInputIndex].value - fee);
+    }
+
+    entry refund(sig refundSig, int fee) {
+        require(checkSig(refundSig, refundPk));
+        require(tx.time >= expiry);
+        require(fee > 0);
+        require(fee <= maxFeeSompi);
+        require(tx.inputs.length == 1);
+        require(tx.outputs.length == 1);
+        byte[36] refundLock = new ScriptPubKeyP2PK(refundPk);
+        require(tx.outputs[0].scriptPubKey == byte[](refundLock));
+        require(tx.outputs[0].value == tx.inputs[this.activeInputIndex].value - fee);
+    }
+}
