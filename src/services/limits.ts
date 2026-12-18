@@ -5,11 +5,11 @@ export interface Limits {
   perDaySompi: bigint;
 }
 
-/** Pilot-safe defaults when the env vars are unset or invalid: limits are always on. */
-export const DEFAULT_MAX_SEND_KAS_PER_TX = "100";
-export const DEFAULT_MAX_SEND_KAS_PER_DAY = "200";
+/** Established-account defaults when env vars are unset/invalid: limits are always on. */
+export const DEFAULT_MAX_SEND_KAS_PER_TX = "10000";
+export const DEFAULT_MAX_SEND_KAS_PER_DAY = "25000";
 
-/** Reads MAX_SEND_KAS_PER_TX / MAX_SEND_KAS_PER_DAY, falling back to the pilot defaults. */
+/** Reads MAX_SEND_KAS_PER_TX / MAX_SEND_KAS_PER_DAY, falling back to the established defaults. */
 export function readLimits(env: Record<string, string | undefined> = process.env): Limits {
   const parse = (v: string | undefined, fallback: string): bigint => {
     if (v && v.trim()) {
@@ -34,8 +34,8 @@ export function checkLimits(amountSompi: bigint, sentTodaySompi: bigint, limits:
 
 /** New-account cooling: lower caps for the first window after signup (probe-then-ring defence). */
 export const DEFAULT_NEW_ACCOUNT_WINDOW_HOURS = 72;
-export const DEFAULT_NEW_ACCOUNT_MAX_KAS_PER_TX = "20";
-export const DEFAULT_NEW_ACCOUNT_MAX_KAS_PER_DAY = "20";
+export const DEFAULT_NEW_ACCOUNT_MAX_KAS_PER_TX = "2500";
+export const DEFAULT_NEW_ACCOUNT_MAX_KAS_PER_DAY = "5000";
 
 export function readNewAccountWindowHours(env: Record<string, string | undefined> = process.env): number {
   const n = Number(env.NEW_ACCOUNT_WINDOW_HOURS);

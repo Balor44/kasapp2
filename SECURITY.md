@@ -20,8 +20,10 @@ above the reserve to a cold wallet whose seed is never on the server.
 
 - PIN required for every money-out command and subscription activation;
   5 failed attempts lock PIN checks for 15 minutes; weak PINs rejected.
-- Per-transaction and 24h money-out limits always on (default 100/200 KAS),
-  enforced across sends, bills, voucher creation and subscriptions.
+- Per-transaction and 24h money-out limits always on, enforced across sends,
+  bills, voucher creation and subscriptions. Defaults: established accounts
+  10,000/25,000 KAS; new accounts 2,500/5,000 KAS for the first 72 hours.
+  All four values are env-configurable; production env overrides code defaults.
 - Voucher codes stored only as SHA-256 hashes; redeemable only if funded.
   Payment verification endpoints never return a code.
 - Kill switch: `/admin pause|resume|status`, `POST /api/admin/pause`, or

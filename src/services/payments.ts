@@ -46,7 +46,7 @@ export async function checkMoneyOutLimits(
   const verdict = checkLimits(sompi, movedToday, eff);
   if (!verdict.ok) {
     const which = verdict.reason === "PER_TX" ? "per transaction" : "24 hour";
-    const cooling = eff.newAccount ? ` New accounts have lower limits for the first ${eff.windowHours} hours, then they rise automatically.` : "";
+    const cooling = eff.newAccount ? ` New accounts can move up to ${formatKas(eff.perTxSompi)} KAS at a time and ${formatKas(eff.perDaySompi)} KAS a day for the first ${eff.windowHours} hours, then standard limits rise automatically.` : "";
     return { ok: false, message: `This is above your ${which} limit of ${formatKas(verdict.limitSompi)} KAS.${cooling}` };
   }
   return { ok: true };
