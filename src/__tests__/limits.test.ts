@@ -23,3 +23,25 @@ describe('send limits', () => {
     assert.equal(readLimits({ MAX_SEND_KAS_PER_TX: 'abc' }).perTxSompi, 10_000_000_000n);
   });
 });
+
+import { effectiveLimits } from '../services/limits';
+describe('new-account cooling caps', () => {
+  const now = Date.now();
+  it('new account gets 20/20 defaults', () => {
+    const eff = effectiveLimits({ createdAt: new Date(now - 3600_000) }, {}, now);
+    assert.equal(eff.newAccount, true);
+    assert.equal(eff.perTxSompi, 2_000_000_000n);
+    assert.equal(eff.perDaySompi, 2_000_000_000n);
+  });
+  it('existing and legacy accounts unaffected', () => {
+    assert.equal(effectiveLimits({ createdAt: new Date(now - 73 * 3600_000) }, {}, now).perDaySompi, 20_000_000_000n);
+    assert.equal(effectiveLimits({}, {}, now).newAccount, false);
+    assert.equal(effectiveLimits(null, {}, now).perTxSompi, 10_000_000_000n);
+  });
+  it('env configures, invalid falls back, never loosens past normal', () => {
+    const eff = effectiveLimits({ createdAt: new Date(now) }, { NEW_ACCOUNT_MAX_KAS_PER_DAY: '5', NEW_ACCOUNT_MAX_KAS_PER_TX: '9999' }, now);
+    assert.equal(eff.perDaySompi, 500_000_000n);
+    assert.equal(eff.perTxSompi, 10_000_000_000n);
+    assert.equal(effectiveLimits({ createdAt: new Date(now) }, { NEW_ACCOUNT_MAX_KAS_PER_DAY: 'abc' }, now).perDaySompi, 2_000_000_000n);
+  });
+});

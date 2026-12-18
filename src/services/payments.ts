@@ -4,7 +4,7 @@ import { kasToSompi, formatKas } from "../utils/sompi";
 import { currentMessageId } from "../utils/requestContext";
 import { ledger } from "./ledger.mongo";
 import { engine } from "./ops";
-import { checkLimits, readLimits } from "./limits";
+import { checkLimits, effectiveLimits } from "./limits";
 import { TERMINAL, Operation } from "./ops/types";
 import { isMoneyOutPaused, MONEY_OUT_PAUSED_MESSAGE } from "./killSwitch";
 import { isFrozen, FROZEN_MESSAGE } from "../utils/freeze";
@@ -29,7 +29,8 @@ export async function hasOpenOperations(userId: string): Promise<boolean> {
 export async function checkMoneyOutLimits(
   userId: string,
   sompi: bigint,
-  exemptKey?: string
+  exemptKey?: string,
+  user?: { createdAt?: Date | string | number } | null
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (exemptKey && (await OperationModel.exists({ key: exemptKey }))) return { ok: true };
   const since = Date.now() - 24 * 3600 * 1000;
@@ -41,10 +42,12 @@ export async function checkMoneyOutLimits(
     key: /^(send|billkas|vfund):/,
   }).select("params.amountSompi");
   const movedToday = recent.reduce((sum, o) => sum + BigInt(o.params?.amountSompi || "0"), 0n);
-  const verdict = checkLimits(sompi, movedToday, readLimits());
+  const eff = effectiveLimits(user);
+  const verdict = checkLimits(sompi, movedToday, eff);
   if (!verdict.ok) {
     const which = verdict.reason === "PER_TX" ? "per transaction" : "24 hour";
-    return { ok: false, message: `This is above your ${which} limit of ${formatKas(verdict.limitSompi)} KAS.` };
+    const cooling = eff.newAccount ? ` New accounts have lower limits for the first ${eff.windowHours} hours, then they rise automatically.` : "";
+    return { ok: false, message: `This is above your ${which} limit of ${formatKas(verdict.limitSompi)} KAS.${cooling}` };
   }
   return { ok: true };
 }
@@ -60,7 +63,7 @@ export async function sendFromUser(user: any, toAddress: string, kas: number | s
 
   if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
   if (isFrozen(user)) return { status: "REJECTED", reason: "FAILED", message: FROZEN_MESSAGE };
-  const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, key, user);
   if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
   const debit = await ledger.debit(String(user._id), sompi, `debit:${key}`);
   if (debit === "INSUFFICIENT") return { status: "REJECTED", reason: "INSUFFICIENT" };
@@ -92,7 +95,7 @@ export async function payBillFromUser(
 
   if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
   if (isFrozen(user)) return { status: "REJECTED", reason: "FAILED", message: FROZEN_MESSAGE };
-  const limits = await checkMoneyOutLimits(String(user._id), sompi, `${base}:pay`);
+  const limits = await checkMoneyOutLimits(String(user._id), sompi, `${base}:pay`, user);
   if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
 
   const debit = await ledger.debit(String(user._id), sompi, `debit:${base}`);
