@@ -10,6 +10,7 @@ import { Operation } from "./ops/types";
 import { hashVoucherCode, voucherCodeLookup, FUNDED_VOUCHER } from "../utils/security";
 import { checkMoneyOutLimits } from "./payments";
 import { isMoneyOutPaused, MONEY_OUT_PAUSED_MESSAGE } from "./killSwitch";
+import { isFrozen, FROZEN_MESSAGE } from "../utils/freeze";
 
 /**
  * Redeeming a voucher is a small state machine so a crash can never lose or duplicate money:
@@ -155,6 +156,7 @@ export async function createVoucher(user: any, amountKas: number | string): Prom
   if (!operator) return { status: "FAILED", message: "Vouchers are temporarily unavailable." };
 
   if (await isMoneyOutPaused()) return { status: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
+  if (isFrozen(user)) return { status: "FAILED", message: FROZEN_MESSAGE };
   const key = `vfund:${user._id}:${currentMessageId()}`;
   const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
   if (!limits.ok) return { status: "FAILED", message: limits.message };

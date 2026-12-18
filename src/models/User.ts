@@ -23,6 +23,7 @@ export interface IUser extends Document {
   telegramLinkedAt?: Date;
   referralCode?: string; referredBy?: string; referredAt?: Date; referralRewardPaidAt?: Date;
   referralRewardsPaidKas?: number; referralCount?: number;
+  frozenAt?: Date; frozenReason?: string; frozenBy?: string;
   firstFundedAt?: Date; firstTxAt?: Date; lastActiveAt?: Date; lastDepositCheckAt?: Date; createdAt?: Date;
 }
 
@@ -46,6 +47,7 @@ const UserSchema = new Schema<IUser>({
   referralCode: { type: String, unique: true, sparse: true },
   referredBy: { type: String }, referredAt: { type: Date }, referralRewardPaidAt: { type: Date },
   referralRewardsPaidKas: { type: Number, default: 0 }, referralCount: { type: Number, default: 0 },
+  frozenAt: { type: Date }, frozenReason: { type: String }, frozenBy: { type: String },
   firstFundedAt: { type: Date }, firstTxAt: { type: Date }, lastActiveAt: { type: Date },
   lastDepositCheckAt: { type: Date }, createdAt: { type: Date, default: Date.now }
 });

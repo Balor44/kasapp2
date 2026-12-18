@@ -7,6 +7,7 @@ import { engine } from "./ops";
 import { checkLimits, readLimits } from "./limits";
 import { TERMINAL, Operation } from "./ops/types";
 import { isMoneyOutPaused, MONEY_OUT_PAUSED_MESSAGE } from "./killSwitch";
+import { isFrozen, FROZEN_MESSAGE } from "../utils/freeze";
 
 export type PaymentOutcome =
   | { status: "DONE"; op: Operation }
@@ -58,6 +59,7 @@ export async function sendFromUser(user: any, toAddress: string, kas: number | s
   const key = `send:${user._id}:${currentMessageId()}`;
 
   if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
+  if (isFrozen(user)) return { status: "REJECTED", reason: "FAILED", message: FROZEN_MESSAGE };
   const limits = await checkMoneyOutLimits(String(user._id), sompi, key);
   if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
   const debit = await ledger.debit(String(user._id), sompi, `debit:${key}`);
@@ -89,6 +91,7 @@ export async function payBillFromUser(
   const base = `billkas:${user._id}:${currentMessageId()}`;
 
   if (await isMoneyOutPaused()) return { status: "REJECTED", reason: "FAILED", message: MONEY_OUT_PAUSED_MESSAGE };
+  if (isFrozen(user)) return { status: "REJECTED", reason: "FAILED", message: FROZEN_MESSAGE };
   const limits = await checkMoneyOutLimits(String(user._id), sompi, `${base}:pay`);
   if (!limits.ok) return { status: "REJECTED", reason: "FAILED", message: limits.message };
 
