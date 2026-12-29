@@ -47,7 +47,7 @@
     "node-cron": "^4.6.0",
     "openai": "^7.5.0",
     "qrcode": "^1.5.4",
-    "undici": "^8.9.0"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
