@@ -1,5 +1,10 @@
 # Kasapp
 
+**WhatsApp/Telegram wallet for Kaspa: send KAS to a friend, vouchers, airtime/data/bills.**
+Send-to-a-friend is live in WhatsApp. Pilot (300 spots) is in preparation; bills vending and licensed-partner fiat rails are being onboarded, not claimed live.
+Waitlist: https://www.mykasapp.com/#waitlist · Site: https://www.mykasapp.com · X: [@kasapp_tech](https://x.com/kasapp_tech)
+Maintainer: [Nwafor Obinna Balor](https://github.com/Balor44) · TypeScript / Node.js · MIT
+
 Kasapp is a Kaspa (KAS) wallet and bill payment service that runs inside WhatsApp. Users chat with a bot to create a wallet, send KAS to phone numbers, addresses or KNS names, buy and redeem vouchers, and pay for airtime, data, electricity, cable TV and water with KAS.
 
 It is built to make Kaspa easy to use for people who have never used a crypto wallet, starting with Nigeria.
