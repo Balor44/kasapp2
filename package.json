@@ -42,7 +42,7 @@
     "flutterwave-node-v3": "^1.4.1",
     "ioredis": "^6.0.0",
     "isomorphic-ws": "^5.0.0",
-    "libphonenumber-js": "^1.13.10",
+    "libphonenumber-js": "^1.13.19",
     "mongoose": "^9.7.4",
     "node-cron": "^4.6.0",
     "openai": "^7.5.0",
